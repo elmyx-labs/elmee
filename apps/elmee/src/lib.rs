@@ -62,7 +62,42 @@ async fn start() -> Result<i32> {
     if config.acp {
         return serve_acp(config).await;
     }
-    launch(assemble_with(config).await?).await
+    let registry = registry::load(&config.cwd)?;
+    let terminal = cfg!(feature = "tui") && config.prompt.is_none() && has_terminal();
+    let discovery = registry.startup_models();
+    let mut model =
+        config.model.clone().or_else(|| registry.default_model.clone()).or_else(elmee_host::last_model);
+    // A model already chosen is usable at once, and what the endpoints say
+    // arrives in the background for /model. With none chosen it is waited for,
+    // because it is what there is to choose from.
+    match model {
+        Some(_) if terminal => drop(tokio::task::spawn_local(discovery)),
+        Some(_) => {}
+        None => {
+            let found = discovery.await;
+            if terminal && !found.is_empty() {
+                let Some(chosen) = pick_model(&config.cwd, found)? else { return Ok(0) };
+                model = Some(chosen);
+            }
+        }
+    }
+    let selected = registry::select_loaded(registry, model)?;
+    launch(assemble_with(config, selected).await?).await
+}
+
+#[cfg(feature = "tui")]
+fn pick_model(cwd: &std::path::Path, models: Vec<String>) -> Result<Option<String>> {
+    elmee_frontend_tui::choose_startup_model(cwd, models)
+}
+
+#[cfg(not(feature = "tui"))]
+fn pick_model(_: &std::path::Path, _: Vec<String>) -> Result<Option<String>> {
+    Ok(None)
+}
+
+fn has_terminal() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
 /// The embedding surface: one warm process, one agent per session the editor
@@ -123,7 +158,10 @@ async fn serve_acp(config: Config) -> Result<i32> {
                 }),
             })
             .collect();
-        Box::pin(async move { compose(assemble_with(config).await?).await })
+        Box::pin(async move {
+            let selected = registry::select(&config.cwd, config.model.clone(), elmee_host::last_model())?;
+            compose(assemble_with(config, selected).await?).await
+        })
     }))
     // A session ends when the editor closes it or the connection does. What a
     // project wants done then — distil the transcript, file a note, tell
@@ -187,14 +225,13 @@ struct Assembled {
 /// runtimes commonly load with, and enough for the fixed part of a request.
 const ASSUMED_LOCAL_WINDOW: usize = 32_000;
 
-async fn assemble_with(mut config: Config) -> Result<Assembled> {
+async fn assemble_with(mut config: Config, selected: registry::Selection) -> Result<Assembled> {
     if config.prompt.as_deref() == Some("-") {
         use tokio::io::AsyncReadExt;
         let mut buffer = String::new();
         tokio::io::stdin().read_to_string(&mut buffer).await?;
         config.prompt = Some(buffer.trim().to_owned());
     }
-    let selected = registry::select(&config.cwd, config.model.clone(), elmee_host::last_model())?;
     config.reasoning_effort = config.reasoning_effort.resolve(elmee_host::reasoning_effort(&selected.spec));
     config.model = Some(selected.spec);
     // A one-shot run asks at once; anything else has a moment first.

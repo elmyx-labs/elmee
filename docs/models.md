@@ -5,6 +5,15 @@ Provider transports and credential sources are machine-owned in
 and add model IDs/context-window metadata for an already-known provider, but
 cannot redirect credentials or declare a new transport.
 
+Three providers are built in: `ollama` and `lmstudio` on their usual local
+ports, and `codex` for a ChatGPT subscription (`elmee login`). A built-in is a
+set of defaults. An entry with its name in the machine file changes only the
+fields it names and keeps the rest, so moving LM Studio to another port is
+`{"providers": {"lmstudio": {"baseUrl": "http://127.0.0.1:5678"}}}`, and `null`
+removes a built-in: `{"providers": {"ollama": null}}`. A provider elmee does not
+know has to give at least `baseUrl` and `api`. A `baseUrl` with no path means
+its `/v1`, where OpenAI-compatible servers listen.
+
 Listing models is a decision about which ones you want, so a provider that
 lists any offers exactly those. A provider that lists none is asked what it
 serves — which is the only way a local runtime whose models change weekly stays
@@ -13,6 +22,34 @@ four hundred. `"discover": true` merges an endpoint's own catalogue into a
 declared list; `"discover": false` refuses to ask even when nothing is
 declared. Declaring a model is also how it gets a `contextWindow`, which is
 what turns the compaction threshold from a guess into the model's capacity.
+
+`"discoverOnStart": true` asks a provider's catalogue when elmee starts in a
+terminal, and merges it into the declared list as `"discover": true` would;
+`lmstudio` does this by default, since what it serves is whatever is loaded in
+it today. With no model chosen and something found, elmee opens a picker
+before the agent is built. A model given with `-m`, a default or the one
+remembered from last time is used at once, and the catalogue arrives in the
+background for `/model`. An endpoint that does not answer within three
+seconds is skipped.
+
+`discoverPrefixes` keeps discovered IDs that start with one of its
+case-sensitive prefixes, and `discoverExclude` hides exact IDs as the endpoint
+names them. They apply wherever discovered models are listed — the startup
+picker, `/model`, `--list-models` — and never to declared models, since writing
+one down is the choice a filter would undo. For example:
+
+```json
+{
+  "providers": {
+    "openrouter": {
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "api": "openai-completions",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
+      "discoverPrefixes": ["qwen/", "deepseek/"]
+    }
+  }
+}
+```
 
 ```json
 {
@@ -48,11 +85,13 @@ Model resolution order is:
 3. project then machine `defaultModel`;
 4. the model remembered from the previous run.
 
-Relevant credentials are read from `ELMEE_API_KEY` and `OPENAI_API_KEY`, or
-from the environment variable named by `apiKeyEnv`.
-`elmee --list-models` prints resolvable specs: every model declared in
-`models.json` plus whatever each reachable endpoint reports it serves; the
-endpoints are asked at once and each has three seconds to answer. No model
+A provider without `apiKey` or `apiKeyEnv` takes `ELMEE_API_KEY` from the
+environment, then `OPENAI_API_KEY` — except that `OPENAI_API_KEY`, a cloud
+credential, is never sent to an address on this machine, where whatever listens
+on the port would receive it.
+`elmee --list-models` prints resolvable specs: models declared in
+`models.json` plus matching models from providers with discovery enabled.
+Those endpoints are asked at once and each has three seconds to answer. No model
 names are compiled into the binary — a subscription's catalogue is the list,
 so a model that appeared this week needs no release here.
 
@@ -62,11 +101,15 @@ or starting another project; `auto` leaves that model's own default in force.
 
 Endpoints that state a model's context window are believed, and what they said
 is kept in `~/.elmee/model-catalogue.json` so the next start knows it without a
-request: startup never needs the network. That number decides the compaction
-threshold, so it is taken from the most authoritative source that has one —
+request. That number decides the compaction threshold, so it is taken from
+the most authoritative source that has one —
 `models.json` if this machine wrote one down, then the endpoint's own word.
 
 ## Local models
+
+LM Studio needs nothing in `models.json`: start its local server and elmee
+finds what is loaded in it. A server on another port or machine is one field,
+`baseUrl`; one that requires a token takes `apiKeyEnv`.
 
 Everything a request carries by default is sized to the model's window rather
 than fixed: the listing of skills, the most one tool result may add, and when

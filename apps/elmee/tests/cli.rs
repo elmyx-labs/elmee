@@ -86,6 +86,114 @@ fn scratch(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     (home, work)
 }
 
+fn stub_catalogue(body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        use std::io::BufRead;
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let request: Vec<_> = std::io::BufReader::new(&mut socket)
+            .lines()
+            .map(Result::unwrap)
+            .take_while(|line| !line.is_empty())
+            .collect();
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        request.join("\n")
+    });
+    (address, server)
+}
+
+#[test]
+fn lm_studio_needs_only_its_address_and_never_gets_the_cloud_key() {
+    let (home, work) = scratch("lmstudio-discovery");
+    let (address, server) = stub_catalogue(r#"{"data":[{"id":"local/qwen"}]}"#);
+    let models = serde_json::json!({"providers": {"lmstudio": {"baseUrl": format!("http://{address}")}}});
+    std::fs::create_dir_all(home.join(".elmee")).unwrap();
+    std::fs::write(home.join(".elmee/models.json"), models.to_string()).unwrap();
+
+    let output = elmee(&home, &work)
+        .env("OPENAI_API_KEY", "cloud-secret")
+        .args(["--no-session", "hi"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "a one-shot run must not pick a model for the caller");
+    assert!(stderr.contains("lmstudio/local/qwen"), "{stderr}");
+    let request = server.join().unwrap();
+    assert!(request.starts_with("GET /v1/models "), "{request}");
+    assert!(!request.to_ascii_lowercase().contains("authorization:"), "{request}");
+    std::fs::remove_dir_all(home.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn model_discovery_keeps_lm_studio_live_when_it_declares_a_model() {
+    let (home, work) = scratch("lmstudio-declared-discovery");
+    let config = home.join(".elmee/models.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    for args in [["--no-session", "hi"].as_slice(), ["--list-models"].as_slice()] {
+        let (address, server) = stub_catalogue(r#"{"data":[{"id":"local/new"}]}"#);
+        let models = serde_json::json!({"providers": {"lmstudio": {
+            "baseUrl": format!("http://{address}/v1"), "api": "openai-completions",
+            "models": [{"id": "local/pinned"}]
+        }}});
+        std::fs::write(&config, models.to_string()).unwrap();
+        let output = elmee(&home, &work).args(args).output().unwrap();
+        let reported = if args == ["--list-models"] {
+            assert!(output.status.success());
+            String::from_utf8_lossy(&output.stdout)
+        } else {
+            assert!(!output.status.success());
+            String::from_utf8_lossy(&output.stderr)
+        };
+        assert!(
+            reported.contains("lmstudio/local/new") && reported.contains("lmstudio/local/pinned"),
+            "{reported}"
+        );
+        assert!(server.join().unwrap().starts_with("GET /v1/models "));
+        std::fs::remove_file(home.join(".elmee/model-catalogue.json")).unwrap();
+    }
+    std::fs::remove_dir_all(home.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn model_discovery_filters_live_results_but_keeps_declared_models() {
+    let (home, work) = scratch("filtered-discovery");
+    let config = home.join(".elmee/models.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    const MODELS: &str =
+        r#"{"data":[{"id":"qwen/coder"},{"id":"qwen/dead"},{"id":"qwen/dead-new"},{"id":"other/large"}]}"#;
+    for list in [false, true] {
+        let (address, server) = stub_catalogue(MODELS);
+        let models = serde_json::json!({"providers": {"ollama": null, "router": {
+            "baseUrl": format!("http://{address}/v1"), "api": "openai-completions",
+            "discoverOnStart": true, "discoverPrefixes": ["qwen/"], "discoverExclude": ["qwen/dead"],
+            "models": [{"id": "other/pinned"}]
+        }}});
+        std::fs::write(&config, models.to_string()).unwrap();
+        let mut command = elmee(&home, &work);
+        command.env("ELMEE_BASE_URL", "http://127.0.0.1:1/v1");
+        let output = if list { command.arg("--list-models") } else { command.args(["--no-session", "hi"]) }
+            .output()
+            .unwrap();
+        let reported = String::from_utf8_lossy(if list { &output.stdout } else { &output.stderr });
+        assert_eq!(output.status.success(), list, "{reported}");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("ollama"));
+        assert!(
+            reported.contains("router/qwen/coder") && reported.contains("router/other/pinned"),
+            "{reported}"
+        );
+        assert!(!reported.contains("router/other/large"), "{reported}");
+        assert!(reported.contains("router/qwen/dead-new"), "{reported}");
+        assert!(
+            !reported.split_whitespace().any(|spec| spec.trim_end_matches(',') == "router/qwen/dead"),
+            "{reported}"
+        );
+        assert!(server.join().unwrap().starts_with("GET /v1/models "));
+    }
+    std::fs::remove_dir_all(home.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn the_machine_registry_applies_once_at_home_and_through_a_project_link() {
     let (home, work) = scratch("home-registry");

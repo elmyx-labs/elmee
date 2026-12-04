@@ -291,12 +291,14 @@ Options:
   --append-system-prompt TEXT  Append TEXT to the system prompt
 
 Provider transports and credentials are declared in ~/.elmee/models.json.
-A provider that lists models offers those; one that lists none is asked what it
-serves, so a local runtime stays current and a gateway with hundreds does not
-bury the few that matter. Set \"discover\": true or false on a provider to say so
-outright. Project .elmee/models.json files may only select a default and add
-model IDs or contextWindow metadata for machine-declared providers; built-in
-defaults cover an OpenAI-compatible local endpoint and subscription-backed Codex.
+Built in are local Ollama, local LM Studio and subscription-backed Codex; an
+entry with a built-in's name changes only the fields it names, and null removes
+the built-in. A provider that lists models offers those; one that lists none is
+asked what it serves. \"discover\": true or false says so outright,
+\"discoverOnStart\": true asks when a terminal starts (LM Studio does by
+default), and \"discoverPrefixes\" or \"discoverExclude\" filter what is found.
+Project .elmee/models.json files may only select a default and add model IDs or
+contextWindow metadata for machine-declared providers.
 
 Environment:
   ELMEE_MODEL                   model when -m/--model is omitted

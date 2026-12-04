@@ -44,6 +44,48 @@ use worker::{Cmd, Handle, Out};
 
 use elmee_host::{Driver, RuntimeEvent};
 
+/// Choose the model before assembling an agent, whose prompt and context
+/// budget already depend on the choice.
+pub fn choose_startup_model(cwd: &std::path::Path, models: Vec<String>) -> Result<Option<String>> {
+    use app::{Picker, PickerKind};
+    use keymap::{Intent, Mode};
+
+    theme::init(cwd);
+    let items = models.into_iter().map(|model| (model.clone(), model)).collect();
+    let mut picker = Picker::new("choose a model", items, PickerKind::Model, None);
+    let _terminal_modes = TerminalModes::enter()?;
+    let mut area = LiveArea::default();
+    let mut out = std::io::stdout().lock();
+    let result = (|| -> Result<Option<String>> {
+        loop {
+            let (width, rows) = terminal_size();
+            let lines = cells::picker_lines(&picker, rows.saturating_sub(1).max(1));
+            area.frame(&mut out, &[], &lines, (0, 0), width)?;
+            match crossterm::event::read()? {
+                Event::Resize(..) => area.invalidate(),
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    match keymap::resolve(Mode::Picker, key) {
+                        Intent::PickerUp => picker.move_by(-1),
+                        Intent::PickerDown => picker.move_by(1),
+                        Intent::PickerType(character) => picker.narrow(Some(character)),
+                        Intent::PickerErase => picker.narrow(None),
+                        Intent::PickerCancel => return Ok(None),
+                        Intent::PickerAccept => {
+                            if let Some(model) = picker.selected() {
+                                return Ok(Some(model));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    })();
+    let _ = area.frame(&mut out, &[], &[Line::default()], (0, 0), terminal_size().0);
+    let _ = area.finish(&mut out);
+    result
+}
 /// What the interface shows about the session it was handed, decided by the
 /// application that composed it.
 pub struct Options {

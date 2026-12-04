@@ -55,10 +55,14 @@ impl Adapter {
     }
 
     async fn list_models(&self) -> Result<Vec<crate::Model>> {
-        match self {
-            Adapter::OpenAi(adapter) => adapter.list_models().await,
-            Adapter::Responses(adapter) => adapter.list_models().await,
-        }
+        tokio::time::timeout(CATALOGUE_WAIT, async {
+            match self {
+                Adapter::OpenAi(adapter) => adapter.list_models().await,
+                Adapter::Responses(adapter) => adapter.list_models().await,
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err(Error::Http(format!("no answer in {}s", CATALOGUE_WAIT.as_secs()))))
     }
 }
 
@@ -167,7 +171,24 @@ pub fn spec(provider: &str, model: &str) -> String {
 fn has_live_catalogue(entry: &ProviderEntry) -> bool {
     let reachable =
         entry.api == Api::OpenAiCompletions || entry.api_key.is_some() || entry.subscription.is_some();
-    reachable && entry.discover.unwrap_or(entry.declared.is_empty())
+    reachable && entry.discover.unwrap_or(entry.discover_on_start || entry.declared.is_empty())
+}
+
+/// A startup picker only needs the configured local catalogue, not a round
+/// trip to every provider the machine can use.
+pub(crate) async fn startup_models(entry: &ProviderEntry) -> Option<Vec<crate::Model>> {
+    if !has_live_catalogue(entry) {
+        return None;
+    }
+    let adapter = Adapter::for_entry(entry, Default::default());
+    let mut models = adapter.list_models().await.ok()?;
+    models.retain(|model| entry.matches_discovery(&model.id));
+    for model in &mut models {
+        model.id = spec(&entry.name, &model.id);
+    }
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    models.dedup_by(|a, b| a.id == b.id);
+    Some(models)
 }
 
 #[elmee_core::async_trait(?Send)]
@@ -265,10 +286,7 @@ impl Provider for MultiProvider {
             if !has_live_catalogue(entry) {
                 return Ok(Vec::new());
             }
-            match tokio::time::timeout(CATALOGUE_WAIT, adapter.list_models()).await {
-                Ok(answer) => answer,
-                Err(_) => Err(Error::Http(format!("no answer in {}s", CATALOGUE_WAIT.as_secs()))),
-            }
+            adapter.list_models().await
         });
         let answers = futures_util::future::join_all(asked).await;
         let mut silent = Vec::new();
@@ -277,7 +295,7 @@ impl Provider for MultiProvider {
                 entry.declared.iter().map(|model| crate::Model::new(model, None)).collect();
             match answer {
                 Ok(live) => {
-                    for model in live {
+                    for model in live.into_iter().filter(|model| entry.matches_discovery(&model.id)) {
                         match models.iter_mut().find(|known| known.id == model.id) {
                             Some(known) => {
                                 known.context_window = known.context_window.or(model.context_window)
@@ -394,6 +412,9 @@ mod tests {
             declared: Vec::new(),
             client_version: None,
             discover: None,
+            discover_on_start: false,
+            discover_prefixes: Vec::new(),
+            discover_exclude: Vec::new(),
         };
         assert!(has_live_catalogue(&entry(None, Some(crate::registry::Subscription::Codex))));
         assert!(has_live_catalogue(&entry(Some("k".into()), None)));
@@ -414,6 +435,9 @@ mod tests {
             declared: declared.iter().map(|model| (*model).to_owned()).collect(),
             client_version: None,
             discover,
+            discover_on_start: false,
+            discover_prefixes: Vec::new(),
+            discover_exclude: Vec::new(),
         };
         // Declaring nothing is how a local runtime whose models change weekly
         // stays usable at all.
@@ -422,6 +446,11 @@ mod tests {
         // And either reading can be said outright.
         assert!(has_live_catalogue(&entry(&["qwen"], Some(true))));
         assert!(!has_live_catalogue(&entry(&[], Some(false))));
+        let mut startup = entry(&["qwen"], None);
+        startup.discover_on_start = true;
+        assert!(has_live_catalogue(&startup));
+        startup.discover = Some(false);
+        assert!(!has_live_catalogue(&startup));
     }
     use std::io::{Read, Write};
 
@@ -437,6 +466,9 @@ mod tests {
             declared: declared.iter().map(|model| (*model).to_owned()).collect(),
             client_version: None,
             discover: None,
+            discover_on_start: false,
+            discover_prefixes: Vec::new(),
+            discover_exclude: Vec::new(),
         }
     }
 
@@ -509,6 +541,9 @@ mod tests {
             declared: vec!["model".into()],
             client_version: None,
             discover: None,
+            discover_on_start: false,
+            discover_prefixes: Vec::new(),
+            discover_exclude: Vec::new(),
         }];
         let provider = MultiProvider::new(entries, 0, "model".into());
         let turn = provider.complete(&[], &[], &mut |_| {}).await.unwrap();
@@ -560,6 +595,9 @@ mod tests {
             declared: vec!["model".into()],
             client_version: None,
             discover: None,
+            discover_on_start: false,
+            discover_prefixes: Vec::new(),
+            discover_exclude: Vec::new(),
         }];
         let provider = MultiProvider::new(entries, 0, "model".into());
         let mut streamed = String::new();

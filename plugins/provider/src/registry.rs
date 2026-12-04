@@ -39,8 +39,23 @@ pub struct ProviderEntry {
     /// catalogue by version. Absent means elmee's own version.
     pub client_version: Option<String>,
     /// Whether the endpoint's own catalogue is merged into the offered list.
-    /// Absent leaves the decision to whether anything was declared.
+    /// Absent asks when nothing is declared or the catalogue is asked at start.
     pub discover: Option<bool>,
+    /// Ask the catalogue when a terminal starts, before a model is chosen.
+    pub discover_on_start: bool,
+    /// Discovered IDs are kept only if they start with one of these, when any
+    /// are given, and are not one of `discover_exclude`. Declared models are
+    /// never filtered: writing one down is the choice the filter would undo.
+    pub discover_prefixes: Vec<String>,
+    pub discover_exclude: Vec<String>,
+}
+
+impl ProviderEntry {
+    pub(super) fn matches_discovery(&self, id: &str) -> bool {
+        !self.discover_exclude.iter().any(|excluded| excluded == id)
+            && (self.discover_prefixes.is_empty()
+                || self.discover_prefixes.iter().any(|prefix| id.starts_with(prefix)))
+    }
 }
 
 mod files;
@@ -143,6 +158,26 @@ pub struct Registry {
 }
 
 impl Registry {
+    pub fn known_models(&self) -> Vec<String> {
+        catalogue::known_specs(self)
+    }
+    /// Ask only providers configured for startup discovery, in parallel.
+    /// A stopped server is not a configuration error and leaves its cache alone.
+    pub fn startup_models(&self) -> impl Future<Output = Vec<String>> + use<> {
+        let entries: Vec<_> = self.entries.iter().filter(|entry| entry.discover_on_start).cloned().collect();
+        async move {
+            let asked =
+                entries.iter().map(|entry| async move { (entry, crate::multi::startup_models(entry).await) });
+            let mut discovered = Vec::new();
+            for (entry, answer) in futures_util::future::join_all(asked).await {
+                if let Some(models) = answer {
+                    remember_provider_models(&entry.name, &models);
+                    discovered.extend(models.into_iter().map(|model| model.id));
+                }
+            }
+            discovered
+        }
+    }
     /// The vocabulary a delegating agent may use, resolved against what this
     /// registry can actually serve.
     pub fn model_aliases(&self) -> ModelAliases {
@@ -195,22 +230,20 @@ pub struct Selection {
 
 pub fn select(cwd: &Path, requested: Option<String>, fallback: Option<String>) -> Result<Selection> {
     let registry = load(cwd)?;
+    let selected = requested.or_else(|| registry.default_model.clone()).or(fallback);
+    select_loaded(registry, selected)
+}
+
+pub fn select_loaded(registry: Registry, selected: Option<String>) -> Result<Selection> {
     let aliases = registry.model_aliases();
-    let selected = requested.or_else(|| registry.default_model.clone()).or(fallback).ok_or_else(|| {
+    let selected = selected.ok_or_else(|| {
         // What to actually pass. Declared models first, and otherwise whatever
         // the endpoints last reported: naming a remedy without naming a value
         // to give it sends a person to the documentation for a word this
         // machine already knows.
-        let mut known = registry
-            .entries
-            .iter()
-            .flat_map(|entry| entry.declared.iter().map(move |model| format!("{}/{model}", entry.name)))
-            .collect::<Vec<_>>();
-        if known.is_empty() {
-            known = learned_windows().keys().cloned().collect();
-        }
+        let known = registry.known_models();
         let offer = if known.is_empty() {
-            "declare one in ~/.elmee/models.json".to_owned()
+            "run elmee --list-models or declare one in ~/.elmee/models.json".to_owned()
         } else {
             format!("this machine has: {}", known.join(", "))
         };

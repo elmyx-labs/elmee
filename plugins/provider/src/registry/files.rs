@@ -7,7 +7,7 @@ use super::*;
 #[serde(rename_all = "camelCase")]
 pub(super) struct ModelsFile {
     #[serde(default)]
-    providers: BTreeMap<String, ProviderConfig>,
+    providers: BTreeMap<String, Option<ProviderConfig>>,
     default_model: Option<String>,
     /// Names for models, so a delegated agent can be pointed at "cheap" or
     /// "review" without a spec being written into a prompt. Machine-side only,
@@ -58,11 +58,15 @@ struct ProjectProviderConfig {
     models: Vec<ModelEntry>,
 }
 
+/// One provider as the machine file writes it. For a provider elmee already
+/// knows, every field is optional: what is written replaces the built-in's
+/// value and what is left out keeps it, so pointing LM Studio at another port
+/// is one field rather than a whole entry restated.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProviderConfig {
-    base_url: String,
-    api: String,
+    base_url: Option<String>,
+    api: Option<String>,
     api_key: Option<String>,
     api_key_env: Option<String>,
     /// Take OAuth credentials from an `elmee login` account instead of a key:
@@ -81,8 +85,14 @@ struct ProviderConfig {
     /// none is how they say "show me what is there", which is the only way a
     /// local runtime whose models change weekly can be usable at all.
     discover: Option<bool>,
-    #[serde(default)]
-    models: Vec<ModelEntry>,
+    /// Ask the endpoint when a terminal starts, so a model loaded since last
+    /// time can be picked before the agent is built around another.
+    discover_on_start: Option<bool>,
+    /// Keep only discovered IDs starting with one of these.
+    discover_prefixes: Option<Vec<String>>,
+    /// Hide these discovered IDs, exactly as the endpoint names them.
+    discover_exclude: Option<Vec<String>>,
+    models: Option<Vec<ModelEntry>>,
 }
 
 fn subscription(name: Option<String>, api: Api, provider: &str) -> Result<Option<Subscription>> {
@@ -108,12 +118,41 @@ struct ModelEntry {
     context_window: Option<usize>,
 }
 
-fn default_key(api: Api) -> Option<String> {
+/// The key a provider that names none takes from the environment.
+///
+/// `OPENAI_API_KEY` is a cloud credential, so it never goes to this machine's
+/// own address: whatever listens on a local port — LM Studio, Ollama, a
+/// stranger's process — would be handed it. `ELMEE_API_KEY` is elmee's own and
+/// goes where it is pointed.
+fn ambient_key(api: Api, base_url: &str) -> Option<String> {
+    let cloud = || std::env::var("OPENAI_API_KEY").ok().filter(|_| !on_this_machine(base_url));
     match api {
-        Api::OpenAiCompletions => {
-            std::env::var("ELMEE_API_KEY").or_else(|_| std::env::var("OPENAI_API_KEY")).ok()
+        Api::OpenAiCompletions => std::env::var("ELMEE_API_KEY").ok().or_else(cloud),
+        Api::OpenAiResponses => cloud(),
+    }
+}
+
+pub(super) fn on_this_machine(base_url: &str) -> bool {
+    let Some(host) = reqwest::Url::parse(base_url).ok().and_then(|url| url.host_str().map(str::to_owned))
+    else {
+        return false;
+    };
+    host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+/// An address with no path means its `/v1`, where every OpenAI-compatible
+/// server listens; one with a path is used as written.
+pub(super) fn endpoint(base_url: &str) -> String {
+    let base_url = base_url.trim_end_matches('/');
+    match reqwest::Url::parse(base_url) {
+        Ok(url) if url.path() == "/" && url.query().is_none() && url.fragment().is_none() => {
+            format!("{base_url}/v1")
         }
-        Api::OpenAiResponses => std::env::var("OPENAI_API_KEY").ok(),
+        _ => base_url.to_owned(),
     }
 }
 
@@ -136,6 +175,19 @@ fn default_key(api: Api) -> Option<String> {
 const UNGATED_CATALOGUE: &str = "999.0.0";
 
 pub(super) fn default_entries() -> Vec<ProviderEntry> {
+    let local = |name: &str, base_url: String, discover_on_start| ProviderEntry {
+        name: name.to_owned(),
+        api: Api::OpenAiCompletions,
+        api_key: ambient_key(Api::OpenAiCompletions, &base_url),
+        base_url,
+        subscription: None,
+        declared: Vec::new(),
+        client_version: None,
+        discover: None,
+        discover_on_start,
+        discover_prefixes: Vec::new(),
+        discover_exclude: Vec::new(),
+    };
     vec![
         // Named for what it is, not for the dialect it speaks. This entry was
         // called `openai` once, and the name did exactly what a lying name
@@ -143,17 +195,15 @@ pub(super) fn default_entries() -> Vec<ProviderEntry> {
         // chose `openai/gpt-4.1`, and the request went to a local Ollama that
         // serves no such thing. The dialect lives in `api`, where it belongs;
         // a real OpenAI endpoint is one models.json entry away.
-        ProviderEntry {
-            name: "ollama".to_owned(),
-            api: Api::OpenAiCompletions,
-            base_url: std::env::var("ELMEE_BASE_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:11434/v1".to_owned()),
-            api_key: default_key(Api::OpenAiCompletions),
-            subscription: None,
-            declared: Vec::new(),
-            client_version: None,
-            discover: None,
-        },
+        local(
+            "ollama",
+            std::env::var("ELMEE_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".to_owned()),
+            false,
+        ),
+        // LM Studio's models are the ones loaded in it today, so its catalogue
+        // is asked when a terminal starts: what was loaded since last time can
+        // be picked before an agent is built around something else.
+        local("lmstudio", "http://127.0.0.1:1234/v1".to_owned(), true),
         // Codex, once `elmee login` has been run — signed in to with a ChatGPT
         // account, which is what pays for it, but Codex is what is asked and
         // what decides what is served. It keeps a real catalogue including each
@@ -171,6 +221,9 @@ pub(super) fn default_entries() -> Vec<ProviderEntry> {
             declared: Vec::new(),
             client_version: Some(UNGATED_CATALOGUE.to_owned()),
             discover: Some(true),
+            discover_on_start: false,
+            discover_prefixes: Vec::new(),
+            discover_exclude: Vec::new(),
         },
     ]
 }
@@ -265,31 +318,72 @@ pub(super) fn apply_machine_file(
         *default_model = file.default_model;
     }
     for (name, provider) in file.providers {
-        let api = match provider.api.as_str() {
-            "openai-completions" => Api::OpenAiCompletions,
-            "openai-responses" => Api::OpenAiResponses,
-            other => {
+        // `null` is how a machine says it does not want a built-in at all.
+        let Some(provider) = provider else {
+            entries.retain(|entry| entry.name != name);
+            continue;
+        };
+        let known = entries.iter().position(|entry| entry.name == name);
+        let built_in = known.map(|index| entries[index].clone());
+        let required = |field: &str| {
+            Error::Config(format!(
+                "{}: provider {name}: {field} is required for a provider elmee does not know",
+                path.display()
+            ))
+        };
+        let api = match provider.api.as_deref() {
+            Some("openai-completions") => Api::OpenAiCompletions,
+            Some("openai-responses") => Api::OpenAiResponses,
+            Some(other) => {
                 return Err(Error::Config(format!(
                     "{}: provider {name}: unsupported api {other:?} (expected \
                          openai-completions or openai-responses)",
                     path.display()
                 )));
             }
+            None => built_in.as_ref().map(|entry| entry.api).ok_or_else(|| required("api"))?,
         };
+        let subscription = match provider.subscription {
+            Some(kind) => subscription(Some(kind), api, &name)?,
+            None => built_in.as_ref().and_then(|entry| entry.subscription),
+        };
+        let base_url = match provider.base_url {
+            Some(base_url) if subscription.is_none() => endpoint(&base_url),
+            Some(base_url) => base_url.trim_end_matches('/').to_owned(),
+            None => {
+                built_in.as_ref().map(|entry| entry.base_url.clone()).ok_or_else(|| required("baseUrl"))?
+            }
+        };
+        validate_subscription_endpoint(subscription, &base_url, &name)?;
         let api_key = provider
             .api_key
             .or_else(|| provider.api_key_env.and_then(|variable| std::env::var(variable).ok()))
-            .or_else(|| default_key(api));
-        let mut declared = Vec::new();
-        for model in provider.models {
-            if let Some(window) = model.context_window {
-                windows.insert(format!("{name}/{}", model.id), window);
-            }
-            declared.push(model.id);
-        }
-        let subscription = subscription(provider.subscription, api, &name)?;
-        let base_url = provider.base_url.trim_end_matches('/').to_owned();
-        validate_subscription_endpoint(subscription, &base_url, &name)?;
+            .or_else(|| ambient_key(api, &base_url));
+        let declared = match provider.models {
+            Some(models) => models
+                .into_iter()
+                .map(|model| {
+                    if let Some(window) = model.context_window {
+                        windows.insert(format!("{name}/{}", model.id), window);
+                    }
+                    model.id
+                })
+                .collect(),
+            None => built_in.as_ref().map(|entry| entry.declared.clone()).unwrap_or_default(),
+        };
+        let inherited = built_in.unwrap_or_else(|| ProviderEntry {
+            name: name.clone(),
+            api,
+            base_url: base_url.clone(),
+            api_key: None,
+            subscription: None,
+            declared: Vec::new(),
+            client_version: None,
+            discover: None,
+            discover_on_start: false,
+            discover_prefixes: Vec::new(),
+            discover_exclude: Vec::new(),
+        });
         let entry = ProviderEntry {
             name: name.clone(),
             api,
@@ -297,11 +391,14 @@ pub(super) fn apply_machine_file(
             api_key,
             subscription,
             declared,
-            client_version: provider.client_version.clone(),
-            discover: provider.discover,
+            client_version: provider.client_version.or(inherited.client_version),
+            discover: provider.discover.or(inherited.discover),
+            discover_on_start: provider.discover_on_start.unwrap_or(inherited.discover_on_start),
+            discover_prefixes: provider.discover_prefixes.unwrap_or(inherited.discover_prefixes),
+            discover_exclude: provider.discover_exclude.unwrap_or(inherited.discover_exclude),
         };
-        match entries.iter_mut().find(|existing| existing.name == name) {
-            Some(existing) => *existing = entry,
+        match known {
+            Some(index) => entries[index] = entry,
             None => entries.push(entry),
         }
     }

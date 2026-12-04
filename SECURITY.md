@@ -48,6 +48,12 @@ restriction on what the agent may do with it.
 happen, so what an agent did is reconstructable afterwards even when the process
 died mid-turn.
 
+**Credentials go where they are meant.** Subscription credentials are sent only
+to their own endpoint. A provider that names no key takes one from the
+environment, but `OPENAI_API_KEY` — a cloud credential — is never sent to an
+address on this machine, where any process listening on the port would receive
+it.
+
 ## Where a guard attaches
 
 Removing the policy did not remove the place to put one, and the distinction

@@ -157,6 +157,17 @@ impl Picker {
         }
         self.index = 0;
     }
+
+    pub fn move_by(&mut self, delta: isize) {
+        let len = self.shown().len() as isize;
+        if len > 0 {
+            self.index = ((self.index as isize + delta % len + len) % len) as usize;
+        }
+    }
+
+    pub fn selected(&self) -> Option<String> {
+        self.shown().get(self.index).map(|item| item.0.clone())
+    }
 }
 
 /// A report the harness was asked for: the command list, token usage, who is
@@ -552,17 +563,14 @@ impl App {
     /// Move the picker selection, wrapping around.
     pub fn picker_move(&mut self, delta: isize) {
         if let Some(picker) = &mut self.picker {
-            let len = picker.shown().len() as isize;
-            if len > 0 {
-                picker.index = ((picker.index as isize + delta % len + len) % len) as usize;
-            }
+            picker.move_by(delta);
         }
     }
 
     /// Enter in the picker: the selected (kind, value).
     pub fn picker_selected(&self) -> Option<(PickerKind, String)> {
         let picker = self.picker.as_ref()?;
-        picker.shown().get(picker.index).map(|item| (picker.kind, item.0.clone()))
+        picker.selected().map(|value| (picker.kind, value))
     }
 
     /// Whether this session has a background agent still able to act.

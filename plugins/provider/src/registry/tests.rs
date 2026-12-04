@@ -132,7 +132,7 @@ fn merges_defaults_with_declared_providers_and_resolves() {
     assert_eq!(registry.default_model.as_deref(), Some("local/qwen3"));
     assert_eq!(
         entries.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(),
-        ["ollama", "codex", "local"]
+        ["ollama", "lmstudio", "codex", "local"]
     );
     let local = entries.iter().find(|entry| entry.name == "local").unwrap();
     assert_eq!(local.base_url, "http://box:8000/v1"); // trailing slash trimmed
@@ -196,6 +196,38 @@ fn project_registry_may_select_known_providers_and_add_model_metadata() {
     let codex = registry.entries.iter().find(|entry| entry.name == "codex").unwrap();
     assert!(codex.declared.contains(&"team-model".to_owned()));
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A built-in is a set of defaults. Naming one field changes that field and
+/// nothing else, `null` removes the provider, and only a provider elmee does
+/// not know has to say everything about itself.
+#[test]
+fn a_built_in_provider_takes_only_the_fields_the_machine_file_names() {
+    let registry = load_machine(
+        r#"{"providers": {"ollama": null, "lmstudio": {"baseUrl": "http://box:5678", "discoverExclude": ["x"]}}}"#,
+    )
+    .unwrap();
+    assert!(registry.entries.iter().all(|entry| entry.name != "ollama"), "null removes a built-in");
+    let lmstudio = registry.entries.iter().find(|entry| entry.name == "lmstudio").unwrap();
+    assert_eq!(lmstudio.base_url, "http://box:5678/v1", "an address without a path means its /v1");
+    assert_eq!(lmstudio.api, Api::OpenAiCompletions, "and the dialect is the built-in's");
+    assert!(lmstudio.discover_on_start, "as is asking its catalogue at start");
+    assert_eq!(lmstudio.discover_exclude, ["x"]);
+
+    let unknown = load_machine(r#"{"providers": {"box": {"baseUrl": "http://box:8000"}}}"#).err().unwrap();
+    assert!(unknown.to_string().contains("provider box: api is required"), "{unknown}");
+}
+
+#[test]
+fn an_address_is_completed_only_where_it_has_no_path_and_known_local_by_its_host() {
+    assert_eq!(endpoint("http://127.0.0.1:1234"), "http://127.0.0.1:1234/v1");
+    assert_eq!(endpoint("http://box:8000/v1/"), "http://box:8000/v1");
+    assert_eq!(endpoint("https://openrouter.ai/api/v1"), "https://openrouter.ai/api/v1");
+    for local in ["http://localhost:1234/v1", "http://127.0.0.1:1234/v1", "http://[::1]:1234/v1"] {
+        assert!(on_this_machine(local), "{local}");
+    }
+    assert!(!on_this_machine("https://api.openai.com/v1"));
+    assert!(!on_this_machine("http://192.168.1.5:1234/v1"), "a box on the network is not this machine");
 }
 
 #[test]

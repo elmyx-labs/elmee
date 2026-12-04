@@ -47,19 +47,28 @@ pub fn catalogue_is_fresh() -> bool {
 /// opened to look at.
 pub fn known_models(cwd: &Path) -> Result<Vec<String>> {
     let registry = load(cwd)?;
+    Ok(known_specs(&registry))
+}
+
+pub(super) fn known_specs(registry: &Registry) -> Vec<String> {
     let mut known: Vec<String> = registry
         .entries
         .iter()
         .flat_map(|entry| entry.declared.iter().map(move |model| crate::spec(&entry.name, model)))
         .collect();
-    let served =
-        |spec: &str| registry.entries.iter().any(|entry| spec.starts_with(&format!("{}/", entry.name)));
+    let served = |spec: &str| {
+        spec.split_once('/').is_some_and(|(provider, id)| {
+            registry.entries.iter().any(|entry| {
+                entry.name == provider && entry.discover != Some(false) && entry.matches_discovery(id)
+            })
+        })
+    };
     for spec in read_catalogue().into_keys() {
         if served(&spec) && !known.contains(&spec) {
             known.push(spec);
         }
     }
-    Ok(known)
+    known
 }
 
 /// Keep what the endpoints just said, so the next start knows it without
@@ -67,13 +76,21 @@ pub fn known_models(cwd: &Path) -> Result<Vec<String>> {
 /// unreachable today is not having stopped serving anything.
 pub(crate) fn remember_models(answered: &[crate::Model], silent: &[&str]) {
     *ASKED.lock().unwrap() = Some(std::time::Instant::now());
+    update_catalogue(answered, |spec| {
+        silent.iter().any(|provider| spec.starts_with(&format!("{provider}/")))
+    });
+}
+
+pub(super) fn remember_provider_models(provider: &str, answered: &[crate::Model]) {
+    let prefix = format!("{provider}/");
+    update_catalogue(answered, |spec| !spec.starts_with(&prefix));
+}
+
+fn update_catalogue(answered: &[crate::Model], keep: impl Fn(&str) -> bool) {
     let Some(path) = catalogue_cache() else { return };
     let before = read_catalogue();
-    let mut seen: Catalogue = before
-        .iter()
-        .filter(|(spec, _)| silent.iter().any(|provider| spec.starts_with(&format!("{provider}/"))))
-        .map(|(spec, window)| (spec.clone(), *window))
-        .collect();
+    let mut seen: Catalogue =
+        before.iter().filter(|(spec, _)| keep(spec)).map(|(spec, window)| (spec.clone(), *window)).collect();
     seen.extend(answered.iter().map(|model| (model.id.clone(), model.context_window)));
     if seen != before {
         // A cache: losing it costs one slower list, so it is not synced.
