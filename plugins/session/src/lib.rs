@@ -149,7 +149,11 @@ fn mend(file: &mut fs::File, path: &Path) -> Result<()> {
     torn.sync_all()?;
     file.set_len(start as u64)?;
     file.sync_all()?;
-    eprintln!("elmee: {} ended in half a record; it was moved to {}.torn", path.display(), path.display());
+    elmee_core::diagnostic!(
+        "elmee: {} ended in half a record; it was moved to {}.torn",
+        path.display(),
+        path.display()
+    );
     Ok(())
 }
 
@@ -174,7 +178,10 @@ fn read(path: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<Record>> {
             }
             Ok(record) => records.push(record),
             Err(error) if lines.peek().is_none() => {
-                eprintln!("elmee: ignoring incomplete last line of {}: {error}", path.display());
+                elmee_core::diagnostic!(
+                    "elmee: ignoring incomplete last line of {}: {error}",
+                    path.display()
+                );
             }
             Err(error) => return Err(error.into()),
         }

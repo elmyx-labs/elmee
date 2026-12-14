@@ -74,7 +74,9 @@ fn assemble(
                     path.display(),
                     expand_imports(&content, &path, 0)
                 )),
-                Err(error) => eprintln!("elmee: skipping instructions {}: {error}", path.display()),
+                Err(error) => {
+                    elmee_core::diagnostic!("elmee: skipping instructions {}: {error}", path.display())
+                }
             }
         }
         prompt.push_str("</project_context>");

@@ -83,7 +83,9 @@ impl Directives {
                     file.display(),
                     elmee_core::text::bound(crate::context::expand_imports(&content, &file, 0), LIMIT, true)
                 )),
-                Err(error) => eprintln!("elmee: skipping instructions {}: {error}", file.display()),
+                Err(error) => {
+                    elmee_core::diagnostic!("elmee: skipping instructions {}: {error}", file.display())
+                }
             }
         }
         text

@@ -58,8 +58,11 @@ its files declare and what each endpoint said the last time it answered, kept
 in `~/.elmee/model-catalogue.json` — and the endpoints are asked in the background
 at most once in five minutes; a list that came back different arrives as a
 `config_option_update`. [Provider discovery filters](models.md) apply to the
-discovered models in that list, not to models declared by hand. The TUI's
-`/model` opens on the same list at once. The project's skills are advertised as
+discovered models in that list, not to models declared by hand. If a catalogue
+is unreachable, its declared models remain available.
+The warning is best effort, so a closed diagnostic pipe leaves the ACP
+session running. The TUI's `/model` opens on the same list at once. The
+project's skills are advertised as
 commands: a prompt of `/name arguments` reaches the model as the prompt the
 skill expands to. The handshake offers one way to
 sign in, `codex`: `authenticate` with it opens the browser sign-in the

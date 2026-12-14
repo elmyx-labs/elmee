@@ -314,7 +314,10 @@ impl Provider for MultiProvider {
                 Err(error) => {
                     silent.push(entry.name.as_str());
                     if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
-                        eprintln!("warning: model catalogue from {} unavailable: {error}", entry.name);
+                        elmee_core::diagnostic!(
+                            "warning: model catalogue from {} unavailable: {error}",
+                            entry.name
+                        );
                     }
                 }
             }

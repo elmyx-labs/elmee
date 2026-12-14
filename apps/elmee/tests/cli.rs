@@ -86,6 +86,33 @@ fn scratch(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     (home, work)
 }
 
+#[test]
+fn a_closed_diagnostic_pipe_does_not_abort_model_discovery() {
+    let (home, work) = scratch("closed-catalogue-pipe");
+    let config = home.join(".elmee/models.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let models = serde_json::json!({"providers": {
+        "ollama": null, "lmstudio": null, "codex": null,
+        "offline": {"baseUrl": "http://127.0.0.1:1/v1", "api": "openai-completions",
+                    "discover": true, "models": [{"id": "pinned"}]}
+    }});
+    std::fs::write(&config, models.to_string()).unwrap();
+    let list = || {
+        let mut cmd = elmee(&home, &work);
+        cmd.arg("--list-models");
+        cmd
+    };
+    let normal = list().output().unwrap();
+    assert!(normal.status.success());
+    assert!(String::from_utf8_lossy(&normal.stderr).contains("model catalogue from offline unavailable"));
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let broken = list().stderr(writer).output().unwrap();
+    assert!(broken.status.success(), "{}", broken.status);
+    assert_eq!(String::from_utf8(broken.stdout).unwrap().trim(), "offline/pinned");
+    std::fs::remove_dir_all(home.parent().unwrap()).unwrap();
+}
+
 fn stub_catalogue(body: &'static str) -> (String, std::thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap().to_string();

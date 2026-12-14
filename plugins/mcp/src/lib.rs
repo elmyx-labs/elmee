@@ -269,7 +269,7 @@ impl McpPlugin {
         // Startup runs before any frontend exists, so stderr is still a place
         // a person can see; later the same warnings live in `report`.
         for warning in &registry.warnings {
-            eprintln!("elmee: {warning}");
+            elmee_core::diagnostic!("elmee: {warning}");
         }
         Ok(Self { registry })
     }

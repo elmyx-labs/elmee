@@ -199,14 +199,14 @@ impl Reporter {
             if let Err(error) =
                 mesh::complete(&self.base, &self.name, request, delivery.answer, delivery.status)
             {
-                eprintln!("elmee: mesh completion {} retained for retry: {error}", request.id);
+                elmee_core::diagnostic!("elmee: mesh completion {} retained for retry: {error}", request.id);
                 continue;
             }
             let path = self.base.join("inbox").join(&self.name).join(format!("{}.json", request.id));
             if let Err(error) = fs::remove_file(path)
                 && error.kind() != std::io::ErrorKind::NotFound
             {
-                eprintln!("elmee: cannot acknowledge {}: {error}", request.id);
+                elmee_core::diagnostic!("elmee: cannot acknowledge {}: {error}", request.id);
                 continue;
             }
             state.deliveries.retain(|entry| entry.request.id != request.id);
@@ -439,7 +439,7 @@ impl Interactor for Runtime {
                         continue;
                     }
                     Err(error) => {
-                        eprintln!("elmee: cannot dispatch mesh {}: {error}", event.id);
+                        elmee_core::diagnostic!("elmee: cannot dispatch mesh {}: {error}", event.id);
                         self.inbox.defer(event);
                         continue;
                     }
@@ -565,7 +565,7 @@ pub(super) fn emit_snapshot(
             let error = error.to_string();
             let mut state = state.lock().unwrap();
             if state.discovery_fault.as_ref() != Some(&error) {
-                eprintln!("elmee: mesh discovery failed; snapshot not refreshed: {error}");
+                elmee_core::diagnostic!("elmee: mesh discovery failed; snapshot not refreshed: {error}");
                 state.discovery_fault = Some(error);
             }
         }

@@ -2,6 +2,16 @@ use std::{error::Error as StdError, fmt};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// Report a diagnostic without aborting a live session when its client
+/// closes stderr. Protocol output has its own delivery contract.
+#[macro_export]
+macro_rules! diagnostic {
+    ($($arg:tt)*) => {{
+        use ::std::io::Write as _;
+        let _ = ::std::writeln!(::std::io::stderr(), $($arg)*);
+    }};
+}
+
 #[derive(Debug)]
 pub enum Error {
     Config(String),

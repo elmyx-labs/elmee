@@ -30,7 +30,7 @@ pub async fn run() -> i32 {
             match start().await {
                 Ok(code) => code,
                 Err(error) => {
-                    eprintln!("elmee: {error}");
+                    elmee_core::diagnostic!("elmee: {error}");
                     1
                 }
             }
@@ -202,10 +202,10 @@ async fn serve_acp(config: Config) -> Result<i32> {
 async fn after_session(cwd: &std::path::Path, session: Option<&std::path::Path>) {
     let hooks = match Hooks::discover(cwd.to_path_buf()) {
         Ok(hooks) => hooks,
-        Err(error) => return eprintln!("elmee: {error}"),
+        Err(error) => return elmee_core::diagnostic!("elmee: {error}"),
     };
     if let Err(error) = hooks.after_session(session).await {
-        eprintln!("elmee: after_session hook: {error}");
+        elmee_core::diagnostic!("elmee: after_session hook: {error}");
     }
 }
 
@@ -249,7 +249,7 @@ async fn assemble_with(mut config: Config, selected: registry::Selection) -> Res
         let window = selected.context_window.or_else(|| {
             selected.local.then(|| {
                 let spec = config.model.as_deref().unwrap_or_default();
-                eprintln!(
+                elmee_core::diagnostic!(
                     "elmee: {spec} does not say how large its context is; assuming {ASSUMED_LOCAL_WINDOW} \
                      tokens. Declare contextWindow for it in ~/.elmee/models.json to use all of it."
                 );
@@ -436,7 +436,7 @@ async fn launch(assembled: Assembled) -> Result<i32> {
     // Said once, before the first prompt: discovering mid-task that two tools
     // do not exist costs a turn and reads to the model like a broken project.
     if let Some(warning) = elmee_plugin_tools::tools::missing_ripgrep() {
-        eprintln!("elmee: {warning}");
+        elmee_core::diagnostic!("elmee: {warning}");
     }
     // The frontend decides only how long to stay: one turn, or until a
     // person quits.

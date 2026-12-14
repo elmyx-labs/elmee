@@ -64,14 +64,14 @@ impl Runtime {
                 let inspection = match elmee_plugin_mesh::inspect_inbox(&base, name) {
                     Ok(inspection) => {
                         if inbox_unreadable {
-                            eprintln!("elmee: mesh inbox for @{name} is readable again");
+                            elmee_core::diagnostic!("elmee: mesh inbox for @{name} is readable again");
                         }
                         inbox_unreadable = false;
                         inspection
                     }
                     Err(error) => {
                         if !inbox_unreadable {
-                            eprintln!("elmee: cannot read mesh inbox for @{name}: {error}");
+                            elmee_core::diagnostic!("elmee: cannot read mesh inbox for @{name}: {error}");
                             inbox.push(BackgroundEvent {
                                 id: elmee_core::unique("fault"),
                                 prompt: "<runtime_fault>mesh inbox inspection failed. Peer message delivery is unavailable; the host will retry automatically. Background runs remain monitored. Inspect the host diagnostic log.</runtime_fault>".into(),
@@ -93,7 +93,7 @@ impl Runtime {
                         }
                         Ok(false) => {}
                         Err(error) => {
-                            eprintln!("elmee: mesh recovery {} failed: {error}", envelope.id);
+                            elmee_core::diagnostic!("elmee: mesh recovery {} failed: {error}", envelope.id);
                             continue;
                         }
                     }

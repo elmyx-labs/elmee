@@ -347,6 +347,17 @@ impl Client {
         extra: &[&str],
         mesh: Option<&std::path::Path>,
     ) -> Self {
+        Self::spawn(home, work, address, extra, mesh, Stdio::null())
+    }
+
+    fn spawn(
+        home: &std::path::Path,
+        work: &std::path::Path,
+        address: &str,
+        extra: &[&str],
+        mesh: Option<&std::path::Path>,
+        diagnostics: Stdio,
+    ) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_elmee"));
         if let Some(root) = mesh {
             command.env("ELMEE_MESH_ROOT", root);
@@ -363,7 +374,7 @@ impl Client {
             .current_dir(work)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(diagnostics)
             .spawn()
             .expect("elmee runs");
         let input = process.stdin.take().expect("stdin");
@@ -1228,7 +1239,11 @@ fn a_past_session_is_listed_by_its_subject_and_can_be_resumed_quietly() {
         session
     };
 
-    let mut later = Client::start(&home, &work, &address, &["--no-session"]);
+    // The editor may have discarded its diagnostic reader. Resume and
+    // the following turn still use a live protocol connection.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut later = Client::spawn(&home, &work, &address, &["--no-session"], None, writer.into());
     later.hello();
     let (listed, _) = later.call("session/list", serde_json::json!({ "cwd": work }));
     let past = listed["result"]["sessions"]
