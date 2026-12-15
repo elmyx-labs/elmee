@@ -300,7 +300,7 @@ async fn the_system_prompt_is_not_rebuilt_while_the_session_runs() {
     elmee_plugin_project::memory::append(&cwd, "a note").unwrap();
     assert_ne!(elmee_plugin_project::context::system_prompt(&cwd).unwrap(), assembled);
 
-    agent.set_compact_chars(1);
+    agent.compact().await.unwrap();
     agent.run("again".into(), &mut |_| {}).await.unwrap();
     let messages = agent.messages();
     let summarized = |text: &str| text.contains("Conversation summary");

@@ -55,6 +55,21 @@ impl Agent {
         }
     }
 
+    /// Size the room to the window when the window is not the one it was
+    /// sized for: a threshold sized for another model, or for a guess made
+    /// before a local server said what it loaded, is a threshold for a window
+    /// that is not there. A window nobody knows leaves the room as it was.
+    pub fn follow_window(&mut self) {
+        let window = self.context_window();
+        if window != self.sized_for {
+            self.sized_for = window;
+            if let Some(window) = window {
+                self.compact_chars = crate::compact_chars_for(window);
+                self.compaction_is_futile = false;
+            }
+        }
+    }
+
     /// Whether what is about to be sent has outgrown the room there is.
     pub(super) fn over_threshold(&self) -> bool {
         self.compact_chars > 0 && self.scaled_load() > self.compact_chars

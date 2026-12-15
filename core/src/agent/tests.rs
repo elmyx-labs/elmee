@@ -646,3 +646,53 @@ async fn a_request_that_does_not_fit_makes_room_and_is_asked_again() {
     assert!(sizes[0] > 3_000 && *sizes.last().unwrap() <= 3_000, "{sizes:?}");
     assert!(agent.compact_chars < 400_000, "and the room is remembered as smaller");
 }
+
+/// A local server says how much context it gave a model only once a request
+/// has loaded it, which is after the room was sized on a guess.
+#[tokio::test]
+async fn a_window_the_provider_learns_mid_session_resizes_the_room_before_the_next_request() {
+    let cwd = scratch("learned-window");
+    let mut plugins = stub_plugins(&cwd);
+    struct Loading(std::cell::Cell<Option<usize>>, Arc<Mutex<usize>>);
+    #[crate::async_trait(?Send)]
+    impl Provider for Loading {
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[serde_json::Value],
+            _: &mut (dyn for<'chunk> FnMut(crate::provider::Chunk<'chunk>) + Send),
+        ) -> Result<AssistantTurn> {
+            *self.1.lock().unwrap() += 1;
+            self.0.set(Some(200_000));
+            Ok(AssistantTurn::text("ok"))
+        }
+        fn set_model(&mut self, _: String) {}
+        fn context_window(&self) -> Option<usize> {
+            self.0.get()
+        }
+        async fn list_models(&self) -> Result<Vec<crate::provider::Model>> {
+            Ok(Vec::new())
+        }
+    }
+    impl Plugin for Loading {
+        fn id(&self) -> &'static str {
+            "loading-model"
+        }
+        fn declare(self, registrar: &mut Registrar) -> Result<()> {
+            registrar.provide_service(std::rc::Rc::new(crate::ModelService::new(self)));
+            Ok(())
+        }
+    }
+    let requests = Arc::new(Mutex::new(0));
+    plugins.install(Loading(Default::default(), requests.clone())).unwrap();
+    plugins.install(Session::memory()).unwrap();
+    // Sized on the guess for a window nobody has stated yet.
+    let mut agent = Agent::new(plugins, 8, 4_000, "prompt".into()).unwrap();
+    agent.session.push(Message::system("prompt")).unwrap();
+    agent.run("first".into(), &mut |_| {}).await.unwrap();
+    agent.session.push(Message::user("x".repeat(8_000))).unwrap();
+    agent.run("second".into(), &mut |_| {}).await.unwrap();
+
+    assert_eq!(agent.compact_chars, crate::compact_chars_for(200_000));
+    assert_eq!(*requests.lock().unwrap(), 2, "nothing was summarized to fit a window that is not there");
+}

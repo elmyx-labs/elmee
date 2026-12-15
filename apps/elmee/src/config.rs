@@ -268,9 +268,9 @@ Options:
   --max-billed-tokens N        Stop starting model requests once root + child
                                spend reaches N; the request that crosses it
                                is paid in full (default: unlimited)
-  --compact-chars N            Compact above N context chars (default: derived
-                               from the model's declared contextWindow, else
-                               400000)
+  --compact-chars N            Compact above N context chars until the model's
+                               window changes (default: derived from the
+                               model's context window, else 400000)
   --session PATH               Persist and resume a JSONL session
   -c, --continue               Resume the newest session for this directory
   --no-session                 Do not persist the session

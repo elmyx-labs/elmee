@@ -75,6 +75,8 @@ pub enum Out {
     },
     Status {
         context_chars: usize,
+        compact_chars: Option<usize>,
+        window: Option<usize>,
     },
     /// A command template finished expanding into the prompt to send.
     Expanded(String),
@@ -142,7 +144,7 @@ pub fn spawn(mut driver: Driver, mut runtime_rx: mpsc::UnboundedReceiver<Runtime
                             let _ = out_tx.send(command_once(other, &mut driver).await);
                         }
                     }
-                    let _ = out_tx.send(Out::Status { context_chars: driver.agent.context_chars() });
+                    let _ = out_tx.send(status(&driver));
                 }
                 event = runtime_rx.recv() => {
                     let Some(event) = event else { continue };
@@ -153,7 +155,7 @@ pub fn spawn(mut driver: Driver, mut runtime_rx: mpsc::UnboundedReceiver<Runtime
                                     &mut driver, &mut runtime_rx, &mut abort_rx,
                                     &mut interaction_rx, &responder, &out_tx, None,
                                 ).await;
-                                let _ = out_tx.send(Out::Status { context_chars: driver.agent.context_chars() });
+                                let _ = out_tx.send(status(&driver));
                             }
                         }
                         other => forward_runtime(other, &out_tx),
@@ -322,5 +324,17 @@ fn replace_session(driver: &mut Driver, path: Option<PathBuf>) -> Out {
             }
         }
         Err(error) => Out::Error(format!("cannot open session: {error}")),
+    }
+}
+
+/// How full the context is and what it is measured against, as the agent has
+/// it now: a model switch, or a server that has just said what it loaded,
+/// changes both.
+pub(super) fn status(driver: &Driver) -> Out {
+    let compact_chars = driver.agent.compact_chars();
+    Out::Status {
+        context_chars: driver.agent.context_chars(),
+        compact_chars: (compact_chars > 0).then_some(compact_chars),
+        window: driver.agent.context_window(),
     }
 }

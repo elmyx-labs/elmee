@@ -61,6 +61,11 @@ pub fn known_models(cwd: &Path) -> Vec<String> {
     elmee_plugin_provider::registry::known_models(cwd).unwrap_or_default()
 }
 
+/// How many tokens each model takes, for the models that have said.
+pub fn known_windows(cwd: &Path) -> std::collections::BTreeMap<String, usize> {
+    elmee_plugin_provider::registry::known_windows(cwd).unwrap_or_default()
+}
+
 /// The same, asked of the endpoints themselves — and of no agent, because a
 /// running turn owns its provider for as long as the model takes. `None` when
 /// they were asked recently enough that the answer already known stands.

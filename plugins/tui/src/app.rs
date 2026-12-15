@@ -170,6 +170,22 @@ impl Picker {
     }
 }
 
+/// Models as a picker lists them: each with its context window where one is
+/// known, since that is what decides how much of a task fits.
+pub fn model_items(cwd: &std::path::Path, models: Vec<String>) -> Vec<(String, String)> {
+    let windows = elmee_host::session::known_windows(cwd);
+    models
+        .into_iter()
+        .map(|model| {
+            let label = match windows.get(&model) {
+                Some(window) => format!("{model}  · {}", super::status::tokens(*window)),
+                None => model.clone(),
+            };
+            (model, label)
+        })
+        .collect()
+}
+
 /// A report the harness was asked for: the command list, token usage, who is
 /// running. Shown above the input and dismissed with Esc, rather than pushed
 /// into the transcript — it answers a question the user asked the harness, and
@@ -214,9 +230,13 @@ pub struct App {
     /// Tokens the session has spent, in and out, counted as requests end —
     /// kept here so asking does not have to wait for the agent to be free.
     pub tokens: (u64, u64),
-    /// Threshold the context is measured against, when the model's window is
-    /// declared; without it the status line can only show a raw count.
+    /// Threshold the context is measured against; `None` when the agent
+    /// never compacts, and the status line can only show a raw count.
     pub compact_chars: Option<usize>,
+    /// The model's context window, when its endpoint or this machine has
+    /// said. Shown, because a window that was only guessed is otherwise
+    /// found out by running into it.
+    pub window: Option<usize>,
     pub model: String,
     /// The model's current inference-time reasoning depth.
     pub reasoning_effort: String,
@@ -280,6 +300,7 @@ impl App {
             tokens: (0, 0),
             context_chars: 0,
             compact_chars: None,
+            window: None,
             model,
             reasoning_effort: "auto".to_owned(),
             session,
@@ -389,7 +410,7 @@ impl App {
                     } else {
                         picker.items.clear();
                     }
-                    picker.items.extend(models.into_iter().map(|model| (model.clone(), model)));
+                    picker.items.extend(model_items(&self.cwd, models));
                     let at =
                         chosen.and_then(|chosen| picker.shown().iter().position(|item| item.0 == chosen));
                     picker.index = at.unwrap_or(0);
@@ -480,7 +501,9 @@ impl App {
                 self.confirmation = None;
                 self.panel = Some(Panel::new(title, body));
             }
-            Out::Status { context_chars } => self.context_chars = context_chars,
+            Out::Status { context_chars, compact_chars, window } => {
+                (self.context_chars, self.compact_chars, self.window) = (context_chars, compact_chars, window)
+            }
             Out::Interaction { origin, request } => {
                 self.confirmation = None;
                 self.finish_streams();

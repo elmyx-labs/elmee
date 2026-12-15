@@ -149,9 +149,9 @@ pub trait Provider {
         None
     }
 
-    /// How much context the active model accepts, when the adapter knows. Core
-    /// only carries the number; what a window implies for compaction is the
-    /// application's policy, so nothing here interprets it.
+    /// How much context the active model accepts, when the adapter knows. The
+    /// agent sizes its compaction threshold to it whenever it changes, so an
+    /// adapter that learns the number during a session reports it here.
     fn context_window(&self) -> Option<usize> {
         None
     }

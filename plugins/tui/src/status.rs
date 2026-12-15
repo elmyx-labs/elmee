@@ -63,11 +63,14 @@ pub(super) fn status_line(app: &App, width: usize) -> Line {
     } else {
         format!("· @{} {company}", app.identity)
     };
-    // A raw character count means nothing without the window it fills; with a
-    // declared window, show how full the context actually is.
+    // A raw character count means nothing without the room it fills, and the
+    // room is shown too: one sized on a guess is otherwise found out by
+    // running into it.
     let context = match app.compact_chars {
         // Rounded up: a context that has anything in it is not at zero.
-        Some(limit) if limit > 0 => format!("{}% ctx", (app.context_chars * 100).div_ceil(limit)),
+        Some(limit) if limit > 0 => {
+            format!("{}% of {} ctx", (app.context_chars * 100).div_ceil(limit), tokens(limit / 4))
+        }
         _ => format!("{} ctx", kchars(app.context_chars)),
     };
     let fixed = state.width();
@@ -164,6 +167,15 @@ fn agent_lines(app: &App, width: usize) -> Vec<Line> {
     }
     lines
 }
+/// A count of tokens as a window is spoken of: 32k, 200k, 1M.
+pub(super) fn tokens(count: usize) -> String {
+    match count {
+        0..1_000 => count.to_string(),
+        1_000..1_000_000 => format!("{}k", count / 1_000),
+        _ => format!("{}M", (count as f64 / 100_000.0).round() / 10.0),
+    }
+}
+
 fn kchars(value: usize) -> String {
     if value < 1000 { format!("{value}") } else { format!("{:.1}k", value as f64 / 1000.0) }
 }
@@ -200,5 +212,28 @@ mod tests {
         let narrow = rendered(60);
         assert!(narrow.contains("lmstudio/qwen3.8-27b-mlx"), "{narrow}");
         assert!(!narrow.contains("agent-1w742r6lt136t"), "{narrow}");
+    }
+
+    /// A window that was only guessed used to be found out by running into
+    /// it: the status line said how full the context was, never of what.
+    #[test]
+    fn how_full_the_context_is_is_said_with_the_room_it_fills_and_usage_names_the_window() {
+        let mut app =
+            App::new("m".into(), "s".into(), crate::commands::builtin(), std::env::temp_dir(), false);
+        app.context_chars = 64_000;
+        app.compact_chars = Some(80_000);
+        let line =
+            status_line(&app, 200).spans.iter().map(|span| span.content.to_string()).collect::<String>();
+        assert!(line.contains("80% of 20k ctx"), "{line}");
+
+        let usage = |app: &App| crate::commands::usage_report(app);
+        assert!(usage(&app).contains("window  not stated by the endpoint"), "{}", usage(&app));
+        app.window = Some(200_192);
+        assert!(
+            usage(&app).contains("window  200k tokens · older work is summarized past 20k"),
+            "{}",
+            usage(&app)
+        );
+        assert_eq!([tokens(950), tokens(32_000), tokens(1_048_576)], ["950", "32k", "1M"]);
     }
 }

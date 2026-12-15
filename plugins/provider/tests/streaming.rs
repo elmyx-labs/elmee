@@ -56,6 +56,7 @@ fn provider(address: &str, api: Api) -> MultiProvider {
             discover_on_start: false,
             discover_prefixes: Vec::new(),
             discover_exclude: Vec::new(),
+            listing: Default::default(),
         }],
         0,
         "m".into(),

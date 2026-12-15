@@ -102,8 +102,10 @@ or starting another project; `auto` leaves that model's own default in force.
 Endpoints that state a model's context window are believed, and what they said
 is kept in `~/.elmee/model-catalogue.json` so the next start knows it without a
 request. That number decides the compaction threshold, so it is taken from
-the most authoritative source that has one —
-`models.json` if this machine wrote one down, then the endpoint's own word.
+the most authoritative source that has one — `models.json` if this machine
+wrote one down, then what the endpoint said during this run, then what it said
+last time. When the number changes mid-session, the threshold follows before
+the next request, as it does on `/model`.
 
 ## Local models
 
@@ -111,13 +113,26 @@ LM Studio needs nothing in `models.json`: start its local server and elmee
 finds what is loaded in it. A server on another port or machine is one field,
 `baseUrl`; one that requires a token takes `apiKeyEnv`.
 
+Its context window is the one set in LM Studio, not the model's maximum, and
+elmee reads it from LM Studio's own listing (`/api/v1/models`) rather than the
+OpenAI-compatible one, which does not carry it. That listing is
+`"listing": "lmstudio"`, the built-in's default and available to any provider
+entry that is an LM Studio server under another name; if `/api/v1/models`
+returns 404, elmee falls back to `{baseUrl}/models` so another OpenAI-compatible
+server on the same port still works. A model LM Studio has
+not loaded yet has no window until a request loads it, so elmee asks at start
+and again after every answer: the first answer of a session corrects a guess,
+and reloading the model with another context in LM Studio is picked up without
+restarting elmee. Embedding models are left out of the list.
+
 Everything a request carries by default is sized to the model's window rather
 than fixed: the listing of skills, the most one tool result may add, and when
 old output starts being shortened. A window of 8k tokens and one of 200k run
 the same agent. Three things make that work without configuration:
 
 - An endpoint that reports its window (`context_window`, `context_length`,
-  `max_context_length` or `max_model_len` in `/models`) is believed.
+  `max_context_length` or `max_model_len` in `/models`, or the context of a
+  loaded model in LM Studio's listing) is believed.
 - A local endpoint that reports none is assumed to have 32,000 tokens, and
   says so at start. Declare `contextWindow` to use more — a runtime that
   truncates silently instead of refusing would otherwise cut the system prompt

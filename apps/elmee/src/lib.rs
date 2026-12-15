@@ -239,19 +239,21 @@ async fn assemble_with(mut config: Config, selected: registry::Selection) -> Res
         selected.provider.warm();
     }
     // The selected model decides the compaction threshold; an explicit
-    // --compact-chars, which is any value but the default, wins over it.
+    // --compact-chars, which is any value but the default, wins over it until
+    // the window itself changes.
+    selected.provider.learn_window().await;
     if config.compact_chars == elmee_core::DEFAULT_COMPACT_CHARS {
         // A model running here that does not say how large its context is
         // usually has a small one, and a runtime that truncates silently
         // instead of refusing would cut the system prompt off the front. So
         // the guess is low and said aloud; a refusal, where there is one,
         // still corrects it downwards.
-        let window = selected.context_window.or_else(|| {
+        let window = elmee_core::provider::Provider::context_window(&selected.provider).or_else(|| {
             selected.local.then(|| {
                 let spec = config.model.as_deref().unwrap_or_default();
                 elmee_core::diagnostic!(
-                    "elmee: {spec} does not say how large its context is; assuming {ASSUMED_LOCAL_WINDOW} \
-                     tokens. Declare contextWindow for it in ~/.elmee/models.json to use all of it."
+                    "elmee: {spec} has not said how large its context is; assuming {ASSUMED_LOCAL_WINDOW} \
+                     tokens until it does. Declare contextWindow for it in ~/.elmee/models.json if it never will."
                 );
                 ASSUMED_LOCAL_WINDOW
             })
@@ -417,7 +419,6 @@ async fn interactive(driver: Driver, config: &Config, events: Events) -> Result<
         model: config.model.clone().unwrap_or_default(),
         cwd: config.cwd.clone(),
         persistent_session: config.session.is_some(),
-        compact_chars: (config.compact_chars > 0).then_some(config.compact_chars),
     };
     elmee_frontend_tui::run(driver, &options, events).await
 }

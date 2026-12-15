@@ -51,7 +51,7 @@ pub fn choose_startup_model(cwd: &std::path::Path, models: Vec<String>) -> Resul
     use keymap::{Intent, Mode};
 
     theme::init(cwd);
-    let items = models.into_iter().map(|model| (model.clone(), model)).collect();
+    let items = app::model_items(cwd, models);
     let mut picker = Picker::new("choose a model", items, PickerKind::Model, None);
     let _terminal_modes = TerminalModes::enter()?;
     let mut area = LiveArea::default();
@@ -93,9 +93,6 @@ pub struct Options {
     pub cwd: std::path::PathBuf,
     /// Whether the conversation is being written to a file.
     pub persistent_session: bool,
-    /// The compaction threshold, so the status line can say how full the
-    /// context is; `None` when the agent never compacts.
-    pub compact_chars: Option<usize>,
 }
 
 pub async fn run(
@@ -117,8 +114,9 @@ pub async fn run(
         driver.reasoning_effort().map_or_else(|| "auto".to_owned(), |effort| effort.as_str().to_owned());
     // A conversation being continued is shown, not merely loaded.
     app.cells.extend(app::transcript(driver.agent.messages()));
-    app.context_chars = driver.agent.context_chars();
-    app.compact_chars = options.compact_chars;
+    if let Out::Status { context_chars, compact_chars, window } = worker::status(&driver) {
+        (app.context_chars, app.compact_chars, app.window) = (context_chars, compact_chars, window);
+    }
     let worker = worker::spawn(driver, runtime_events);
 
     let _terminal_modes = TerminalModes::enter()?;

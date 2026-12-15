@@ -69,6 +69,10 @@ pub struct Agent {
     session: Session,
     max_steps: usize,
     compact_chars: usize,
+    /// The window `compact_chars` was last sized for, so a different one —
+    /// another model, or a local server that has just loaded this one with
+    /// the context it was configured for — resizes it before the next request.
+    sized_for: Option<usize>,
     system_prompt: String,
     /// Accumulated (input, output) tokens across this process's requests.
     tokens: (u64, u64),
@@ -131,11 +135,13 @@ impl Agent {
         let token_ledger = plugins.token_ledger()?;
         let workspace = plugins.workspace()?;
         let schema_chars = plugins.definitions().iter().map(|schema| schema.to_string().len()).sum();
+        let sized_for = plugins.context_window();
         Ok(Self {
             plugins,
             session,
             max_steps,
             compact_chars,
+            sized_for,
             system_prompt,
             tokens: (0, 0),
             last_gate: None,
@@ -265,6 +271,7 @@ impl Agent {
         let mut shrunk = false;
         for _ in 0..self.steps() {
             self.inject_background(interactor)?;
+            self.follow_window();
             if self.over_threshold() && !self.compaction_is_futile {
                 let before = self.load();
                 if let Some((notes, summary)) = self.make_room(on_event).await? {
@@ -320,6 +327,9 @@ impl Agent {
                 }
                 turn => turn?,
             };
+            // The request may be what told the provider its window: a local
+            // server loads a model for it. What this step reports follows.
+            self.follow_window();
             self.tokens.0 += turn.tokens.0;
             self.tokens.1 += turn.tokens.1;
             self.charge_shared_tokens(turn.tokens.0 + turn.tokens.1)?;
@@ -645,12 +655,6 @@ impl Agent {
         self.session.messages()
     }
 
-    /// Change the compaction threshold mid-session — a model switch changes
-    /// the window this stands for.
-    pub fn set_compact_chars(&mut self, chars: usize) {
-        self.compact_chars = chars;
-    }
-
     /// Where the shared token ceiling is kept, so anything this run starts on
     /// its own — a background agent, a command that is a program — spends
     /// against the same budget instead of opening a second one.
@@ -675,10 +679,7 @@ impl Agent {
         self.plugins.reasoning_effort()
     }
 
-    /// The active model's context window, when the provider knows it. A
-    /// frontend reads this after a switch to re-derive its compaction budget:
-    /// a threshold sized for the previous model is a threshold for a window
-    /// that is no longer there.
+    /// The active model's context window, when the provider knows it.
     pub fn context_window(&self) -> Option<usize> {
         self.plugins.context_window()
     }

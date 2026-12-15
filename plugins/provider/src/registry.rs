@@ -16,6 +16,20 @@ pub enum Api {
     OpenAiResponses,
 }
 
+/// Where an endpoint says which models it serves. Apart from `Api`, because
+/// what a server lists and how it is spoken to are separate choices: LM Studio
+/// takes either dialect, and lists its models its own way under both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Listing {
+    /// `{baseUrl}/models`, as OpenAI-compatible servers and Codex answer it.
+    #[default]
+    Models,
+    /// LM Studio's native listing, the only one of its own that says the
+    /// context a loaded model was given — a number set in LM Studio, not in
+    /// the model, and changed whenever a person reloads it.
+    LmStudio,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Subscription {
     /// Signing in through Codex's own OAuth client to Codex's own endpoint. A
@@ -48,6 +62,7 @@ pub struct ProviderEntry {
     /// never filtered: writing one down is the choice the filter would undo.
     pub discover_prefixes: Vec<String>,
     pub discover_exclude: Vec<String>,
+    pub listing: Listing,
 }
 
 impl ProviderEntry {
@@ -221,7 +236,6 @@ pub use catalogue::*;
 pub struct Selection {
     pub provider: crate::MultiProvider,
     pub spec: String,
-    pub context_window: Option<usize>,
     /// Whether the endpoint is spoken to without TLS — in practice, a model
     /// running on this machine or beside it.
     pub local: bool,
@@ -267,7 +281,7 @@ pub fn select_loaded(registry: Registry, selected: Option<String>) -> Result<Sel
     let spec = crate::spec(&registry.entries[active].name, &model);
     let local = registry.entries[active].base_url.starts_with("http://");
     let provider = crate::MultiProvider::new(registry.entries, active, model).with_windows(registry.windows);
-    Ok(Selection { context_window: provider.context_window(), provider, spec, local, aliases })
+    Ok(Selection { provider, spec, local, aliases })
 }
 
 /// Resolve a model spec to (provider index, bare model id). `provider/model`

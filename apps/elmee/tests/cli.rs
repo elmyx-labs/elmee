@@ -134,7 +134,9 @@ fn stub_catalogue(body: &'static str) -> (String, std::thread::JoinHandle<String
 #[test]
 fn lm_studio_needs_only_its_address_and_never_gets_the_cloud_key() {
     let (home, work) = scratch("lmstudio-discovery");
-    let (address, server) = stub_catalogue(r#"{"data":[{"id":"local/qwen"}]}"#);
+    let (address, server) = stub_catalogue(
+        r#"{"models":[{"type":"llm","key":"local/qwen"},{"type":"embedding","key":"local/embed"}]}"#,
+    );
     let models = serde_json::json!({"providers": {"lmstudio": {"baseUrl": format!("http://{address}")}}});
     std::fs::create_dir_all(home.join(".elmee")).unwrap();
     std::fs::write(home.join(".elmee/models.json"), models.to_string()).unwrap();
@@ -147,8 +149,9 @@ fn lm_studio_needs_only_its_address_and_never_gets_the_cloud_key() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "a one-shot run must not pick a model for the caller");
     assert!(stderr.contains("lmstudio/local/qwen"), "{stderr}");
+    assert!(!stderr.contains("local/embed"), "an embedding model is not one to chat with: {stderr}");
     let request = server.join().unwrap();
-    assert!(request.starts_with("GET /v1/models "), "{request}");
+    assert!(request.starts_with("GET /api/v1/models "), "{request}");
     assert!(!request.to_ascii_lowercase().contains("authorization:"), "{request}");
     std::fs::remove_dir_all(home.parent().unwrap()).unwrap();
 }
@@ -159,7 +162,7 @@ fn model_discovery_keeps_lm_studio_live_when_it_declares_a_model() {
     let config = home.join(".elmee/models.json");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     for args in [["--no-session", "hi"].as_slice(), ["--list-models"].as_slice()] {
-        let (address, server) = stub_catalogue(r#"{"data":[{"id":"local/new"}]}"#);
+        let (address, server) = stub_catalogue(r#"{"models":[{"type":"llm","key":"local/new"}]}"#);
         let models = serde_json::json!({"providers": {"lmstudio": {
             "baseUrl": format!("http://{address}/v1"), "api": "openai-completions",
             "models": [{"id": "local/pinned"}]
@@ -177,7 +180,7 @@ fn model_discovery_keeps_lm_studio_live_when_it_declares_a_model() {
             reported.contains("lmstudio/local/new") && reported.contains("lmstudio/local/pinned"),
             "{reported}"
         );
-        assert!(server.join().unwrap().starts_with("GET /v1/models "));
+        assert!(server.join().unwrap().starts_with("GET /api/v1/models "));
         std::fs::remove_file(home.join(".elmee/model-catalogue.json")).unwrap();
     }
     std::fs::remove_dir_all(home.parent().unwrap()).unwrap();

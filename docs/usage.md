@@ -148,7 +148,11 @@ can open, with the lines it added and removed and the first of its diff
 beneath; a command that failed shows its exit status and the end of what it
 printed; a question shows what was answered.
 The status line says what the agent is waiting on — the model, or a tool by
-name — and each frame is one synchronized update, so nothing tears.
+name — and each frame is one synchronized update, so nothing tears. It also
+says how full the context is and of what room: `40% of 160k ctx` is 40% of
+the 160k tokens kept before older work is summarized. `/usage` names the
+model's window and whether its endpoint stated it or elmee is assuming one,
+and the `/model` list shows the window of every model that has said.
 
 `Enter` sends, `Ctrl+J` or `Alt+Enter` adds a line, `Ctrl+R` searches prompt
 history, and `Alt+←/→` and `Alt+Backspace` move and delete by word. `Ctrl+O`

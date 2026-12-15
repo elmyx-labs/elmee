@@ -10,6 +10,7 @@
 //! to the agent loop.
 
 mod context;
+mod lmstudio;
 mod multi;
 mod openai;
 mod responses;
@@ -117,7 +118,7 @@ pub(crate) fn http_client() -> reqwest::Client {
         .get_or_init(|| {
             reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(10))
-                .read_timeout(std::time::Duration::from_secs(600))
+                .read_timeout(std::time::Duration::from_secs(120))
                 .build()
                 .expect("HTTP client with static configuration")
         })

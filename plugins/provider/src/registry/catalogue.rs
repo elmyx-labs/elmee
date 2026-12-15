@@ -50,6 +50,17 @@ pub fn known_models(cwd: &Path) -> Result<Vec<String>> {
     Ok(known_specs(&registry))
 }
 
+/// The window of every model this machine knows one for: what it declared,
+/// else what the endpoint said when last asked. Read afresh, because a list
+/// that was just asked for has just written what it heard.
+pub fn known_windows(cwd: &Path) -> Result<BTreeMap<String, usize>> {
+    let registry = load(cwd)?;
+    let mut windows: BTreeMap<String, usize> =
+        read_catalogue().into_iter().filter_map(|(spec, window)| Some((spec, window?))).collect();
+    windows.extend(registry.windows);
+    Ok(windows)
+}
+
 pub(super) fn known_specs(registry: &Registry) -> Vec<String> {
     let mut known: Vec<String> = registry
         .entries
@@ -91,7 +102,13 @@ fn update_catalogue(answered: &[crate::Model], keep: impl Fn(&str) -> bool) {
     let before = read_catalogue();
     let mut seen: Catalogue =
         before.iter().filter(|(spec, _)| keep(spec)).map(|(spec, window)| (spec.clone(), *window)).collect();
-    seen.extend(answered.iter().map(|model| (model.id.clone(), model.context_window)));
+    // A model that states no window this time — one LM Studio has not loaded
+    // yet — keeps the one it stated before, which is what it will most likely
+    // be loaded with again.
+    seen.extend(answered.iter().map(|model| {
+        let before = before.get(&model.id).copied().flatten();
+        (model.id.clone(), model.context_window.or(before))
+    }));
     if seen != before {
         // A cache: losing it costs one slower list, so it is not synced.
         let _ = elmee_plugin_atomic::write(

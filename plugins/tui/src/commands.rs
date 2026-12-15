@@ -148,7 +148,7 @@ pub fn route(app: &mut App, line: &str) -> Action {
                 if !known.contains(&app.model) {
                     known.insert(0, app.model.clone());
                 }
-                let items = known.into_iter().map(|model| (model.clone(), model)).collect();
+                let items = super::app::model_items(&app.cwd, known);
                 app.picker = Some(Picker::new("model", items, PickerKind::Model, Some(app.model.clone())));
                 Action::RefreshModels
             } else {
@@ -238,19 +238,32 @@ pub fn route(app: &mut App, line: &str) -> Action {
 }
 
 /// What the session has spent, from what the frontend has already been told.
-fn usage_report(app: &App) -> String {
+pub(super) fn usage_report(app: &App) -> String {
     let thousands = |count: u64| match count {
         0..1_000 => count.to_string(),
         _ => format!("{:.1}k", count as f64 / 1_000.0),
     };
-    let window = match app.compact_chars {
+    let room = match app.compact_chars {
         Some(limit) if limit > 0 => {
             format!(" · {}% of what fits before compaction", (app.context_chars * 100).div_ceil(limit))
         }
         _ => String::new(),
     };
+    let tokens = super::status::tokens;
+    let window = match (app.window, app.compact_chars) {
+        (Some(window), Some(limit)) => {
+            format!("{} tokens · older work is summarized past {}", tokens(window), tokens(limit / 4))
+        }
+        (Some(window), None) => format!("{} tokens", tokens(window)),
+        (None, Some(limit)) => format!(
+            "not stated by the endpoint · assumed to hold {} before older work is summarized; declare \
+             contextWindow in ~/.elmee/models.json if it never says",
+            tokens(limit / 4)
+        ),
+        (None, None) => "not stated by the endpoint".to_owned(),
+    };
     format!(
-        "tokens  {} in · {} out\ncontext {} chars{window}",
+        "tokens  {} in · {} out\ncontext {} chars{room}\nwindow  {window}",
         thousands(app.tokens.0),
         thousands(app.tokens.1),
         thousands(app.context_chars as u64),

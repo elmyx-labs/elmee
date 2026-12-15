@@ -35,14 +35,12 @@ impl Driver {
         Self { agent, runtime, snapshots }
     }
 
-    /// Run on another model from now on: the agent, the compaction threshold
-    /// sized for its window, what the project sees this agent advertise, and
-    /// this machine's choice for the next run all follow together.
+    /// Run on another model from now on: the agent, the room sized for its
+    /// window, what the project sees this agent advertise, and this machine's
+    /// choice for the next run all follow together.
     pub fn set_model(&mut self, spec: &str) {
         self.agent.set_model(spec.to_owned());
-        if let Some(window) = self.agent.context_window() {
-            self.agent.set_compact_chars(elmee_core::compact_chars_for(window));
-        }
+        self.agent.follow_window();
         self.runtime.set_model(spec.to_owned());
         crate::remember_model(spec);
     }

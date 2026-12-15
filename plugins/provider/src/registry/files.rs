@@ -92,6 +92,10 @@ struct ProviderConfig {
     discover_prefixes: Option<Vec<String>>,
     /// Hide these discovered IDs, exactly as the endpoint names them.
     discover_exclude: Option<Vec<String>>,
+    /// Where the endpoint lists its models: `"models"` (`{baseUrl}/models`)
+    /// or `"lmstudio"`, LM Studio's own listing, which says the context each
+    /// loaded model was given.
+    listing: Option<String>,
     models: Option<Vec<ModelEntry>>,
 }
 
@@ -175,7 +179,7 @@ pub(super) fn endpoint(base_url: &str) -> String {
 const UNGATED_CATALOGUE: &str = "999.0.0";
 
 pub(super) fn default_entries() -> Vec<ProviderEntry> {
-    let local = |name: &str, base_url: String, discover_on_start| ProviderEntry {
+    let local = |name: &str, base_url: String, discover_on_start, listing| ProviderEntry {
         name: name.to_owned(),
         api: Api::OpenAiCompletions,
         api_key: ambient_key(Api::OpenAiCompletions, &base_url),
@@ -187,6 +191,7 @@ pub(super) fn default_entries() -> Vec<ProviderEntry> {
         discover_on_start,
         discover_prefixes: Vec::new(),
         discover_exclude: Vec::new(),
+        listing,
     };
     vec![
         // Named for what it is, not for the dialect it speaks. This entry was
@@ -199,11 +204,14 @@ pub(super) fn default_entries() -> Vec<ProviderEntry> {
             "ollama",
             std::env::var("ELMEE_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:11434/v1".to_owned()),
             false,
+            Listing::Models,
         ),
         // LM Studio's models are the ones loaded in it today, so its catalogue
         // is asked when a terminal starts: what was loaded since last time can
-        // be picked before an agent is built around something else.
-        local("lmstudio", "http://127.0.0.1:1234/v1".to_owned(), true),
+        // be picked before an agent is built around something else; and its
+        // own listing is the one place it says how much context it loaded a
+        // model with.
+        local("lmstudio", "http://127.0.0.1:1234/v1".to_owned(), true, Listing::LmStudio),
         // Codex, once `elmee login` has been run — signed in to with a ChatGPT
         // account, which is what pays for it, but Codex is what is asked and
         // what decides what is served. It keeps a real catalogue including each
@@ -224,6 +232,7 @@ pub(super) fn default_entries() -> Vec<ProviderEntry> {
             discover_on_start: false,
             discover_prefixes: Vec::new(),
             discover_exclude: Vec::new(),
+            listing: Listing::Models,
         },
     ]
 }
@@ -383,7 +392,19 @@ pub(super) fn apply_machine_file(
             discover_on_start: false,
             discover_prefixes: Vec::new(),
             discover_exclude: Vec::new(),
+            listing: Listing::Models,
         });
+        let listing = match provider.listing.as_deref() {
+            None => inherited.listing,
+            Some("models") => Listing::Models,
+            Some("lmstudio") => Listing::LmStudio,
+            Some(other) => {
+                return Err(Error::Config(format!(
+                    "{}: provider {name}: unknown listing {other:?} (expected models or lmstudio)",
+                    path.display()
+                )));
+            }
+        };
         let entry = ProviderEntry {
             name: name.clone(),
             api,
@@ -396,6 +417,7 @@ pub(super) fn apply_machine_file(
             discover_on_start: provider.discover_on_start.unwrap_or(inherited.discover_on_start),
             discover_prefixes: provider.discover_prefixes.unwrap_or(inherited.discover_prefixes),
             discover_exclude: provider.discover_exclude.unwrap_or(inherited.discover_exclude),
+            listing,
         };
         match known {
             Some(index) => entries[index] = entry,

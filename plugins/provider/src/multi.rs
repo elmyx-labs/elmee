@@ -2,12 +2,13 @@
 //! across providers mid-session. Specs use pi's `provider/model` notation
 //! against the names declared in models.json (or the built-in defaults).
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use super::{AssistantTurn, Chunk, Credential, OpenAiCompatible, Provider, Responses};
 use crate::{
     Error, Result,
-    registry::{Api, ProviderEntry, Subscription, resolve, window_for},
+    registry::{Api, Listing, ProviderEntry, Subscription, resolve, window_for},
 };
 use elmee_core::message::Message;
 use elmee_core::provider::ReasoningEffort;
@@ -55,15 +56,30 @@ impl Adapter {
     }
 
     async fn list_models(&self) -> Result<Vec<crate::Model>> {
-        tokio::time::timeout(CATALOGUE_WAIT, async {
-            match self {
-                Adapter::OpenAi(adapter) => adapter.list_models().await,
-                Adapter::Responses(adapter) => adapter.list_models().await,
-            }
-        })
-        .await
-        .unwrap_or_else(|_| Err(Error::Http(format!("no answer in {}s", CATALOGUE_WAIT.as_secs()))))
+        match self {
+            Adapter::OpenAi(adapter) => adapter.list_models().await,
+            Adapter::Responses(adapter) => adapter.list_models().await,
+        }
     }
+}
+
+/// What an endpoint serves, asked where its listing says, within the time a
+/// picker is prepared to wait.
+async fn listing(entry: &ProviderEntry, adapter: &Adapter) -> Result<Vec<crate::Model>> {
+    tokio::time::timeout(CATALOGUE_WAIT, async {
+        if entry.listing == Listing::LmStudio {
+            match crate::lmstudio::list_models(&entry.base_url, entry.api_key.as_deref()).await {
+                // Other local servers (and older LM Studio builds) share port
+                // 1234 without implementing LM Studio's native listing; a 404
+                // means the endpoint does not exist there, so fall back to /models.
+                Err(Error::Refused { status: 404, .. }) => {}
+                result => return result,
+            }
+        }
+        adapter.list_models().await
+    })
+    .await
+    .unwrap_or_else(|_| Err(Error::Http(format!("no answer in {}s", CATALOGUE_WAIT.as_secs()))))
 }
 
 pub struct MultiProvider {
@@ -74,9 +90,12 @@ pub struct MultiProvider {
     /// Declared context windows keyed by `provider/model`, kept so a mid-session
     /// `/model` switch can re-derive the window the same way startup did.
     windows: BTreeMap<String, usize>,
+    /// What the endpoints said about their windows in this process, which
+    /// outranks what they said last time: a local server's window is the one
+    /// a model was loaded with, and that changes without anyone telling elmee.
+    served: RefCell<BTreeMap<String, usize>>,
     /// `provider/model` of the active adapter, the key windows are looked up by.
     spec: String,
-    context_window: Option<usize>,
     reasoning_effort: Option<ReasoningEffort>,
 }
 
@@ -93,8 +112,8 @@ impl MultiProvider {
             adapters,
             active,
             windows: BTreeMap::new(),
+            served: RefCell::default(),
             spec,
-            context_window: None,
             reasoning_effort: None,
         }
     }
@@ -124,19 +143,36 @@ impl MultiProvider {
 
     pub fn with_windows(mut self, windows: BTreeMap<String, usize>) -> Self {
         self.windows = windows;
-        self.update_context_window();
         self
     }
 
-    /// The active model's context window, re-derived on every model switch —
-    /// what a frontend reads after `/model` to recompute its compaction budget.
-    pub fn context_window(&self) -> Option<usize> {
-        self.context_window
+    /// Ask an endpoint whose listing says how large a loaded model's context
+    /// is, and keep the answer. Asked before the first request and again
+    /// after every answer, because a server that loads a model on demand only
+    /// knows once a request has loaded it, and a person may reload it with
+    /// another size at any time. Asking a server on this machine costs a
+    /// millisecond; one that does not answer leaves what was known.
+    pub async fn learn_window(&self) {
+        let entry = &self.entries[self.active];
+        if entry.listing != Listing::LmStudio {
+            return;
+        }
+        if let Ok(models) = listing(entry, &self.adapters[self.active]).await {
+            self.heard(&entry.name, &models);
+        }
     }
 
-    /// Keep the active model's context window in step with model switches.
-    fn update_context_window(&mut self) {
-        self.context_window = window_for(&self.windows, &self.spec);
+    fn heard(&self, provider: &str, models: &[crate::Model]) {
+        let mut served = self.served.borrow_mut();
+        for model in models {
+            let key = spec(provider, &model.id);
+            // A model not loaded right now has no window yet, so what it was
+            // loaded with last time is the best guess left.
+            match model.context_window {
+                Some(window) => served.insert(key, window),
+                None => served.remove(&key),
+            };
+        }
     }
 }
 
@@ -181,7 +217,7 @@ pub(crate) async fn startup_models(entry: &ProviderEntry) -> Option<Vec<crate::M
         return None;
     }
     let adapter = Adapter::for_entry(entry, Default::default());
-    let mut models = adapter.list_models().await.ok()?;
+    let mut models = listing(entry, &adapter).await.ok()?;
     models.retain(|model| entry.matches_discovery(&model.id));
     for model in &mut models {
         model.id = spec(&entry.name, &model.id);
@@ -223,6 +259,7 @@ impl Provider for MultiProvider {
             };
             match result {
                 Ok(mut turn) => {
+                    self.learn_window().await;
                     let metrics = turn.metrics.get_or_insert_with(|| elmee_core::provider::RequestMetrics {
                         attempts: 1,
                         ..Default::default()
@@ -253,7 +290,6 @@ impl Provider for MultiProvider {
         self.spec = spec(&self.entries[index].name, &model);
         self.adapters[index].set_model(model);
         self.active = index;
-        self.update_context_window();
     }
 
     fn set_reasoning_effort(&mut self, effort: Option<ReasoningEffort>) {
@@ -267,8 +303,11 @@ impl Provider for MultiProvider {
         self.reasoning_effort
     }
 
+    /// What this machine declared, then what the endpoint said in this
+    /// process, then what it said the last time it was asked.
     fn context_window(&self) -> Option<usize> {
-        self.context_window
+        let served = self.served.borrow().get(&self.spec).copied();
+        self.windows.get(&self.spec).copied().or(served).or_else(|| window_for(&self.windows, &self.spec))
     }
 
     /// Every declared model plus whatever each reachable endpoint reports,
@@ -289,7 +328,7 @@ impl Provider for MultiProvider {
             if !has_live_catalogue(entry) {
                 return Ok(Vec::new());
             }
-            adapter.list_models().await
+            listing(entry, adapter).await
         });
         let answers = futures_util::future::join_all(asked).await;
         let mut silent = Vec::new();
@@ -298,6 +337,7 @@ impl Provider for MultiProvider {
                 entry.declared.iter().map(|model| crate::Model::new(model, None)).collect();
             match answer {
                 Ok(live) => {
+                    self.heard(&entry.name, &live);
                     for model in live.into_iter().filter(|model| entry.matches_discovery(&model.id)) {
                         match models.iter_mut().find(|known| known.id == model.id) {
                             Some(known) => {
@@ -421,6 +461,7 @@ mod tests {
             discover_on_start: false,
             discover_prefixes: Vec::new(),
             discover_exclude: Vec::new(),
+            listing: Listing::Models,
         };
         assert!(has_live_catalogue(&entry(None, Some(crate::registry::Subscription::Codex))));
         assert!(has_live_catalogue(&entry(Some("k".into()), None)));
@@ -444,6 +485,7 @@ mod tests {
             discover_on_start: false,
             discover_prefixes: Vec::new(),
             discover_exclude: Vec::new(),
+            listing: Listing::Models,
         };
         // Declaring nothing is how a local runtime whose models change weekly
         // stays usable at all.
@@ -475,6 +517,7 @@ mod tests {
             discover_on_start: false,
             discover_prefixes: Vec::new(),
             discover_exclude: Vec::new(),
+            listing: Listing::Models,
         }
     }
 
@@ -490,6 +533,107 @@ mod tests {
         assert_eq!(provider.context_window(), Some(8_000));
         provider.set_model("p/uncatalogued".into());
         assert_eq!(provider.context_window(), None, "an unknown model has no window to claim");
+    }
+
+    /// LM Studio loads a model when the first request names it, with the
+    /// context set for it in LM Studio, and only then says what that is.
+    #[tokio::test]
+    async fn a_server_that_loads_on_demand_is_asked_its_window_again_after_answering() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut loaded = false;
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 8192];
+                let read = stream.read(&mut request).unwrap();
+                let request = String::from_utf8_lossy(&request[..read]);
+                let body = if request.starts_with("GET /api/v1/models ") {
+                    let instances = if loaded { r#"[{"config":{"context_length":200192}}]"# } else { "[]" };
+                    format!(r#"{{"models":[{{"type":"llm","key":"qwen","loaded_instances":{instances}}}]}}"#)
+                } else {
+                    loaded = true;
+                    r#"{"choices":[{"message":{"role":"assistant","content":"ok"}}]}"#.to_owned()
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let mut lmstudio = entry("lmstudio", Api::OpenAiCompletions, format!("http://{address}/v1"), &[]);
+        lmstudio.listing = Listing::LmStudio;
+        let provider = MultiProvider::new(vec![lmstudio], 0, "qwen".into());
+
+        provider.learn_window().await;
+        assert_eq!(provider.context_window(), None, "not loaded, so no window yet");
+        provider.complete(&[Message::user("hi")], &[], &mut |_| {}).await.unwrap();
+        assert_eq!(provider.context_window(), Some(200_192));
+        server.join().unwrap();
+    }
+
+    /// Other local servers share port 1234 without implementing LM Studio's
+    /// native listing: a 404 falls back to `/models` (and keeps any window it
+    /// reports), while an auth failure stays an error without a second request.
+    #[tokio::test]
+    async fn an_lm_studio_listing_falls_back_to_models_when_the_native_endpoint_is_absent() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                let read = stream.read(&mut request).unwrap();
+                let line = String::from_utf8_lossy(&request[..read]).lines().next().unwrap_or("").to_owned();
+                seen.push(line.clone());
+                let (status, body) = if line.starts_with("GET /api/v1/models ") {
+                    ("404 Not Found", r#"{"error":{"message":"not found"}}"#)
+                } else {
+                    ("200 OK", r#"{"data":[{"id":"qwen4","context_length":262144}]}"#)
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        let mut lmstudio = entry("lmstudio", Api::OpenAiCompletions, format!("http://{address}/v1"), &[]);
+        lmstudio.listing = Listing::LmStudio;
+        let adapter = Adapter::for_entry(&lmstudio, Default::default());
+
+        let models = listing(&lmstudio, &adapter).await.unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "qwen4");
+        assert_eq!(models[0].context_window, Some(262_144));
+        let seen = server.join().unwrap();
+        assert!(seen[0].starts_with("GET /api/v1/models "), "{seen:?}");
+        assert!(seen[1].starts_with("GET /v1/models "), "{seen:?}");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request);
+            let body = r#"{"error":"unauthorized"}"#;
+            write!(
+                stream,
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let mut lmstudio = entry("lmstudio", Api::OpenAiCompletions, format!("http://{address}/v1"), &[]);
+        lmstudio.listing = Listing::LmStudio;
+        let adapter = Adapter::for_entry(&lmstudio, Default::default());
+        assert!(matches!(listing(&lmstudio, &adapter).await, Err(Error::Refused { status: 401, .. })));
+        server.join().unwrap();
     }
 
     #[test]
@@ -550,6 +694,7 @@ mod tests {
             discover_on_start: false,
             discover_prefixes: Vec::new(),
             discover_exclude: Vec::new(),
+            listing: Listing::Models,
         }];
         let provider = MultiProvider::new(entries, 0, "model".into());
         let turn = provider.complete(&[], &[], &mut |_| {}).await.unwrap();
@@ -604,6 +749,7 @@ mod tests {
             discover_on_start: false,
             discover_prefixes: Vec::new(),
             discover_exclude: Vec::new(),
+            listing: Listing::Models,
         }];
         let provider = MultiProvider::new(entries, 0, "model".into());
         let mut streamed = String::new();
