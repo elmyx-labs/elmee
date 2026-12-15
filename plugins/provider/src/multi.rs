@@ -207,8 +207,11 @@ impl Provider for MultiProvider {
             let offset = started.elapsed().as_millis() as u64;
             let result = {
                 let mut observe = |chunk: Chunk<'_>| {
-                    emitted = true;
+                    // Only visible answer text prevents a clean retry: reasoning
+                    // summaries are ephemeral working notes, so a transport reset
+                    // mid-thought has nothing to duplicate if retried.
                     if matches!(chunk, Chunk::Text(text) if !text.is_empty()) {
+                        emitted = true;
                         first_text.get_or_insert(started.elapsed().as_millis() as u64);
                     }
                     on_text(chunk);

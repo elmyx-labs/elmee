@@ -183,3 +183,42 @@ async fn a_transport_that_broke_before_a_word_is_tried_again() {
         .expect("a broken first attempt should not end the turn");
     assert_eq!(turn.content.as_deref(), Some("second time lucky"));
 }
+
+/// Reasoning summaries are not the answer: a stream that drops after emitting
+/// only thought chunks has not spoken a word to duplicate and must be retried.
+#[tokio::test]
+async fn a_transport_that_broke_during_reasoning_is_tried_again() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for (attempt, stream) in listener.incoming().flatten().enumerate() {
+            let mut socket = stream;
+            let mut request = [0_u8; 8192];
+            let _ = socket.read(&mut request);
+            if attempt == 0 {
+                let event =
+                    "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"thinking\"}\n\n";
+                let _ = socket.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+                );
+                let _ = write!(socket, "{:x}\r\n{event}\r\n", event.len());
+                continue;
+            }
+            let body = concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n",
+            );
+            let _ = write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+
+    let turn = provider(&address, Api::OpenAiResponses)
+        .complete(&[Message::user("hello")], &[], &mut |_| {})
+        .await
+        .expect("a transport break during reasoning should be retried");
+    assert_eq!(turn.content.as_deref(), Some("recovered"));
+}
