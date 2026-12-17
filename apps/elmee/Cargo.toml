@@ -20,20 +20,20 @@ tui = ["dep:elmee-frontend-tui"]
 agents = ["elmee-host/agents", "dep:elmee-plugin-mesh"]
 
 [dependencies]
-elmee-core = { version = "0.2.0", path = "../../core" }
-elmee-frontend-headless = { version = "0.2.0", path = "../../plugins/headless" }
-elmee-frontend-acp = { version = "0.2.0", path = "../../plugins/acp" }
-elmee-frontend-tui = { version = "0.2.0", path = "../../plugins/tui", optional = true }
-elmee-host = { version = "0.2.0", path = "../../plugins/host", default-features = false }
-elmee-plugin-paths = { version = "0.2.0", path = "../../plugins/paths" }
-elmee-plugin-ledger = { version = "0.2.0", path = "../../plugins/ledger" }
-elmee-plugin-mcp = { version = "0.2.0", path = "../../plugins/mcp" }
-elmee-plugin-mesh = { version = "0.2.0", path = "../../plugins/mesh", optional = true }
-elmee-plugin-project = { version = "0.2.0", path = "../../plugins/project" }
-elmee-plugin-provider = { version = "0.2.0", path = "../../plugins/provider" }
-elmee-plugin-session = { version = "0.2.0", path = "../../plugins/session" }
-elmee-plugin-snapshot = { version = "0.2.0", path = "../../plugins/snapshot" }
-elmee-plugin-tools = { version = "0.2.0", path = "../../plugins/tools" }
+elmee-core = { version = "0.3.0", path = "../../core" }
+elmee-frontend-headless = { version = "0.3.0", path = "../../plugins/headless" }
+elmee-frontend-acp = { version = "0.3.0", path = "../../plugins/acp" }
+elmee-frontend-tui = { version = "0.3.0", path = "../../plugins/tui", optional = true }
+elmee-host = { version = "0.3.0", path = "../../plugins/host", default-features = false }
+elmee-plugin-paths = { version = "0.3.0", path = "../../plugins/paths" }
+elmee-plugin-ledger = { version = "0.3.0", path = "../../plugins/ledger" }
+elmee-plugin-mcp = { version = "0.3.0", path = "../../plugins/mcp" }
+elmee-plugin-mesh = { version = "0.3.0", path = "../../plugins/mesh", optional = true }
+elmee-plugin-project = { version = "0.3.0", path = "../../plugins/project" }
+elmee-plugin-provider = { version = "0.3.0", path = "../../plugins/provider" }
+elmee-plugin-session = { version = "0.3.0", path = "../../plugins/session" }
+elmee-plugin-snapshot = { version = "0.3.0", path = "../../plugins/snapshot" }
+elmee-plugin-tools = { version = "0.3.0", path = "../../plugins/tools" }
 serde_json = "1"
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt", "time"] }
 

@@ -8,9 +8,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-elmee-core = { version = "0.2.0", path = "../../core" }
-elmee-plugin-atomic = { version = "0.2.0", path = "../atomic" }
-elmee-plugin-paths = { version = "0.2.0", path = "../paths" }
+elmee-core = { version = "0.3.0", path = "../../core" }
+elmee-plugin-atomic = { version = "0.3.0", path = "../atomic" }
+elmee-plugin-paths = { version = "0.3.0", path = "../paths" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
