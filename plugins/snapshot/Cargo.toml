@@ -9,6 +9,6 @@ repository.workspace = true
 
 [dependencies]
 serde_json = "1"
-elmee-core = { version = "0.3.1", path = "../../core" }
-elmee-plugin-paths = { version = "0.3.1", path = "../paths" }
+elmee-core = { version = "0.3.2", path = "../../core" }
+elmee-plugin-paths = { version = "0.3.2", path = "../paths" }
 tokio = { version = "1", features = ["macros", "process", "rt", "time"] }
