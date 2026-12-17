@@ -93,17 +93,19 @@ impl McpRegistry {
     async fn discover_in(cwd: &Path, scopes: &[PathBuf], given: &[Declared]) -> Result<Self> {
         let mut registry = Self::default();
         let mut claimed: Vec<String> = Vec::new();
-        // What the application was handed comes first, and therefore owns its
-        // names: a caller that knows which servers this piece of work needs is
-        // more specific than a file that describes the machine.
+        // Stage every server in deterministic order first, then connect them
+        // concurrently so multi-server startup pays max(latency) rather than
+        // sum(latency) while keeping the prompt prefix byte-identical.
+        enum Pending {
+            Channel(String, Channel),
+            Config(String, ServerConfig),
+        }
+        let mut pending: Vec<Pending> = Vec::new();
         for server in given {
             claimed.push(server.name.clone());
-            let connected = match &server.channel {
-                Some(channel) => registry.offer(McpServer::over(cwd, &server.name, channel.clone())).await,
-                None => registry.connect(cwd, &server.name, server.config()).await,
-            };
-            if let Err(error) = connected {
-                registry.warnings.push(format!("skipping MCP server {}: {error}", server.name));
+            match &server.channel {
+                Some(channel) => pending.push(Pending::Channel(server.name.clone(), channel.clone())),
+                None => pending.push(Pending::Config(server.name.clone(), server.config())),
             }
         }
         for path in scopes {
@@ -131,7 +133,46 @@ impl McpRegistry {
                     continue;
                 }
                 claimed.push(name.clone());
-                if let Err(error) = registry.connect(cwd, &name, config).await {
+                pending.push(Pending::Config(name, config));
+            }
+        }
+        let futures: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = _>>>> = pending
+            .into_iter()
+            .map(|target| {
+                let cwd = cwd.to_owned();
+                let fut: std::pin::Pin<Box<dyn std::future::Future<Output = _>>> = Box::pin(async move {
+                    match target {
+                        Pending::Channel(name, channel) => {
+                            let mut server = McpServer::over(&cwd, &name, channel);
+                            let tools = match server.list_tools().await {
+                                Ok(tools) => Ok((server, tools)),
+                                Err(error) => Err(server.explain(error).await),
+                            };
+                            (name, tools)
+                        }
+                        Pending::Config(name, config) => {
+                            let res = match McpServer::start(&cwd, &name, config).await {
+                                Ok(mut server) => match server.list_tools().await {
+                                    Ok(tools) => Ok((server, tools)),
+                                    Err(error) => Err(server.explain(error).await),
+                                },
+                                Err(error) => Err(error),
+                            };
+                            (name, res)
+                        }
+                    }
+                });
+                fut
+            })
+            .collect();
+        for (name, connected) in join_all(futures).await {
+            match connected {
+                Ok((server, tools)) => {
+                    if let Err(error) = registry.register(server, tools) {
+                        registry.warnings.push(format!("skipping MCP server {name}: {error}"));
+                    }
+                }
+                Err(error) => {
                     registry.warnings.push(format!("skipping MCP server {name}: {error}"));
                 }
             }
@@ -139,17 +180,18 @@ impl McpRegistry {
         Ok(registry)
     }
 
+    #[cfg(test)]
     async fn connect(&mut self, cwd: &Path, server_name: &str, config: ServerConfig) -> Result<()> {
-        self.offer(McpServer::start(cwd, server_name, config).await?).await
-    }
-
-    /// Ask a connected server what it can do, and offer that to the model.
-    async fn offer(&mut self, mut server: McpServer) -> Result<()> {
-        let server_name = &server.name.clone();
+        let mut server = McpServer::start(cwd, server_name, config).await?;
         let tools = match server.list_tools().await {
             Ok(tools) => tools,
             Err(error) => return Err(server.explain(error).await),
         };
+        self.register(server, tools)
+    }
+
+    fn register(&mut self, server: McpServer, tools: Vec<McpTool>) -> Result<()> {
+        let server_name = &server.name.clone();
         let server_index = self.servers.len();
         // Stage everything first so a failure cannot leave routes to an unregistered server.
         let mut definitions = Vec::new();
@@ -252,10 +294,11 @@ impl McpRegistry {
     }
 }
 
-/// Past this many MCP tools, expose two frozen gateway tools (`mcp_describe`
-/// and `mcp_call`) instead of dumping every remote schema into `tools[]`,
-/// preserving prompt-prefix cache and context room on small windows.
+/// Past this many MCP tools or schema bytes, expose two frozen gateway tools
+/// (`mcp_describe` and `mcp_call`) instead of dumping every remote schema into
+/// `tools[]`, preserving prompt-prefix cache and context room on small windows.
 const GATEWAY_THRESHOLD: usize = 12;
+const MAX_INLINE_MCP_BYTES: usize = 16 * 1024;
 
 /// MCP as a tool plugin: the servers a session was given and the machine
 /// declares, connected once when the agent is composed.
@@ -290,7 +333,8 @@ impl McpPlugin {
 }
 
 fn gateway_definitions(definitions: &[Value]) -> Vec<Value> {
-    if definitions.len() <= GATEWAY_THRESHOLD {
+    let total_bytes: usize = definitions.iter().map(|def| def.to_string().len()).sum();
+    if definitions.len() <= GATEWAY_THRESHOLD && total_bytes <= MAX_INLINE_MCP_BYTES {
         return Vec::new();
     }
     let mut catalog: Vec<String> = definitions
@@ -307,7 +351,11 @@ fn gateway_definitions(definitions: &[Value]) -> Vec<Value> {
         })
         .collect();
     catalog.sort();
-    let index = elmee_core::text::clip(&catalog.join("\n"), 4_096);
+    let index = elmee_core::text::fenced(
+        "mcp_tools",
+        " trusted=\"no\"",
+        &elmee_core::text::clip(&catalog.join("\n"), 4_096),
+    );
     vec![
         json!({
             "type": "function",
@@ -403,7 +451,7 @@ impl McpPlugin {
                 if schemas.is_empty() {
                     return ToolOutcome::new("Error: no matching MCP tools found", false);
                 }
-                ToolOutcome::new(serde_json::to_string_pretty(&schemas).unwrap_or_default(), true)
+                ToolOutcome::new(serde_json::to_string(&schemas).unwrap_or_default(), true)
             }
             "mcp_call" => {
                 #[derive(Deserialize)]
@@ -463,12 +511,36 @@ impl McpPlugin {
             .definitions()
             .iter()
             .find(|def| def["function"]["name"].as_str() == Some(name))
-            .and_then(|def| serde_json::to_string_pretty(&def["function"]["parameters"]).ok())
+            .and_then(|def| serde_json::to_string(&def["function"]["parameters"]).ok())
     }
 }
 
 fn default_object() -> Value {
     json!({})
+}
+
+/// Poll `!Send` futures concurrently on the current task, returning outputs in
+/// their original input order so MCP tool schemas stay byte-stable.
+async fn join_all<T>(mut futures: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = T>>>>) -> Vec<T> {
+    let mut done: Vec<Option<T>> = (0..futures.len()).map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut remaining = 0;
+        for (slot, fut) in done.iter_mut().zip(futures.iter_mut()) {
+            if slot.is_some() {
+                continue;
+            }
+            match fut.as_mut().poll(cx) {
+                std::task::Poll::Ready(value) => *slot = Some(value),
+                std::task::Poll::Pending => remaining += 1,
+            }
+        }
+        if remaining == 0 {
+            std::task::Poll::Ready(done.iter_mut().filter_map(Option::take).collect())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await
 }
 
 /// Where servers are declared, and whether that place speaks with the user's
@@ -588,7 +660,7 @@ fn mark_schema_descriptions(value: &mut Value) {
                 *description = elmee_core::text::fenced(
                     "mcp_description",
                     " trusted=\"no\"",
-                    &elmee_core::text::clip(description, 4096),
+                    &elmee_core::text::clip(description, 512),
                 );
             }
             for child in fields.values_mut() {

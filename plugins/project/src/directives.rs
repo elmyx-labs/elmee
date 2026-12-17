@@ -181,12 +181,23 @@ impl elmee_core::Middleware for Directives {
         event: elmee_core::MiddlewareEvent<'a>,
     ) -> elmee_core::PluginFuture<'a, Result<Vec<elmee_core::MiddlewareEffect>>> {
         Box::pin(async move {
-            let elmee_core::MiddlewareEvent::AfterTool { call, .. } = event else { return Ok(Vec::new()) };
-            let arriving = self.arriving(call);
-            Ok(match arriving.is_empty() {
-                true => Vec::new(),
-                false => vec![elmee_core::MiddlewareEffect::AddContext(arriving)],
-            })
+            match event {
+                // Once compaction drops older tool results, nested directory
+                // rules that rode on them are gone too — reset `seen` so they
+                // are re-delivered when the agent returns to those subtrees.
+                elmee_core::MiddlewareEvent::Compacting { .. } => {
+                    self.seen = self.root.ancestors().map(Path::to_owned).collect();
+                    Ok(Vec::new())
+                }
+                elmee_core::MiddlewareEvent::AfterTool { call, .. } => {
+                    let arriving = self.arriving(call);
+                    Ok(match arriving.is_empty() {
+                        true => Vec::new(),
+                        false => vec![elmee_core::MiddlewareEffect::AddContext(arriving)],
+                    })
+                }
+                _ => Ok(Vec::new()),
+            }
         })
     }
 }

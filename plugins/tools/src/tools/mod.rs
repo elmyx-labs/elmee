@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -45,6 +46,13 @@ pub struct ToolSet {
     /// accept images, and one that does not fails the whole request, so a
     /// picture is only shown unasked to a model that has already asked.
     viewed_image: bool,
+    /// Default output byte cap for `exec`, scaled to the model's context window
+    /// so `runs` preserves the `.log` file whenever output exceeds what the
+    /// core will keep.
+    default_run_output: u64,
+    /// Results pre-executed concurrently by `Handler::prepare` for an
+    /// already-authorized batch of independent `exec` calls.
+    prepared: HashMap<String, elmee_core::ToolOutcome>,
     /// The runs this set started, and whether they end with it. A person at
     /// a terminal leaves a training job running on purpose; a client that
     /// closes a session — or goes away — leaves nobody to stop what the
@@ -69,6 +77,8 @@ impl ToolSet {
             definitions: definitions(),
             pictures_fit: true,
             viewed_image: false,
+            default_run_output: runs::MAX_RUN_OUTPUT,
+            prepared: HashMap::new(),
             runs: Vec::new(),
             runs_end_with_it: false,
         })
@@ -83,7 +93,64 @@ impl ToolSet {
     /// Size what a command's result may carry to the agent's compaction
     /// threshold, the way the agent sizes every result.
     pub fn fit_to(&mut self, compact_chars: usize) {
-        self.pictures_fit = elmee_core::output_ceiling(compact_chars) >= elmee_core::session::IMAGE_CHARS;
+        let ceiling = elmee_core::output_ceiling(compact_chars);
+        self.pictures_fit = ceiling >= elmee_core::session::IMAGE_CHARS;
+        self.default_run_output = (ceiling as u64).clamp(1_024, runs::MAX_RUN_OUTPUT);
+    }
+
+    /// Overlap a batch of authorized independent `exec` calls so exploration
+    /// turns pay max(latency) instead of sum(latency). Batches containing file
+    /// edits stay serialized so a `check` or `exec` sees applied edits.
+    pub(crate) async fn prepare_batch(&mut self, calls: &[ToolCall]) {
+        self.prepared.clear();
+        if calls.len() < 2 || !calls.iter().all(|call| call.function.name == "exec") {
+            return;
+        }
+        let cwd = self.workspace.root().to_path_buf();
+        let default_limit = self.default_run_output;
+        let pictures_fit = self.pictures_fit;
+        let viewed_image = self.viewed_image;
+        let mut tasks = tokio::task::JoinSet::new();
+        for (order, call) in calls.iter().enumerate() {
+            let cwd = cwd.clone();
+            let id = call.id.clone();
+            let args = call.function.arguments.clone();
+            tasks.spawn(async move {
+                let began = std::time::SystemTime::now();
+                let mut local_runs = Vec::new();
+                let outcome = match parse::<schema::ExecArgs>(&args) {
+                    Ok(parsed) => match shell::exec(&cwd, &parsed, default_limit, &mut local_runs).await {
+                        Ok(output) => {
+                            let mut outcome = elmee_core::ToolOutcome::new(truncate(output), true);
+                            if pictures_fit
+                                && viewed_image
+                                && let Some((path, image)) = images::drawn(&outcome.output, &cwd, began)
+                            {
+                                outcome.output.push_str(&format!("\n[{path} is attached for inspection]"));
+                                outcome.images.push(image);
+                            }
+                            outcome
+                        }
+                        Err(error) => {
+                            elmee_core::ToolOutcome::new(truncate(format!("Error: {error}")), false)
+                        }
+                    },
+                    Err(error) => elmee_core::ToolOutcome::new(truncate(format!("Error: {error}")), false),
+                };
+                (order, id, outcome, local_runs)
+            });
+        }
+        let mut finished = Vec::with_capacity(calls.len());
+        while let Some(joined) = tasks.join_next().await {
+            if let Ok(item) = joined {
+                finished.push(item);
+            }
+        }
+        finished.sort_unstable_by_key(|(order, _, _, _)| *order);
+        for (_, id, outcome, local_runs) in finished {
+            self.runs.extend(local_runs);
+            self.prepared.insert(id, outcome);
+        }
     }
 
     /// Offer the host's own tools to the model alongside the built-ins. They
@@ -109,6 +176,9 @@ impl ToolSet {
 
     /// The full tool result, including images that cannot travel as text.
     pub async fn execute_outcome(&mut self, call: &ToolCall) -> elmee_core::ToolOutcome {
+        if let Some(outcome) = self.prepared.remove(&call.id) {
+            return outcome;
+        }
         if call.function.name == "view_image" {
             let image = parse::<schema::ImageArgs>(&call.function.arguments)
                 .and_then(|args| self.workspace.resolve(&args.path))
@@ -153,7 +223,15 @@ impl ToolSet {
         match call.function.name.as_str() {
             "apply_patch" => self.patch(parse(arguments)?).await,
             "edit_batch" => self.edit_batch(parse(arguments)?).await,
-            "exec" => shell::exec(self.workspace.root(), &parse(arguments)?, &mut self.runs).await,
+            "exec" => {
+                shell::exec(
+                    self.workspace.root(),
+                    &parse(arguments)?,
+                    self.default_run_output,
+                    &mut self.runs,
+                )
+                .await
+            }
             name => Err(Error::Tool(format!("unknown tool: {name}"))),
         }
     }
@@ -179,7 +257,7 @@ impl ToolSet {
     async fn run_check(&mut self, applied: String, check: Option<String>) -> Result<String> {
         let Some(command) = check else { return Ok(applied) };
         let check = schema::ExecArgs { command, yield_ms: None, max_output_bytes: None };
-        let output = shell::exec(self.workspace.root(), &check, &mut self.runs)
+        let output = shell::exec(self.workspace.root(), &check, self.default_run_output, &mut self.runs)
             .await
             .unwrap_or_else(|error| format!("[the check did not run: {error}]"));
         Ok(format!("{applied}\n$ {}\n{output}", check.command))

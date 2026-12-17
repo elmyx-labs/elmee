@@ -22,13 +22,14 @@ pub(super) fn definitions() -> Vec<Value> {
         ),
         (
             "apply_patch",
-            "Create, change, rename and delete files as one patch. The whole patch applies or \
-             nothing does, so a rename or a signature change belongs in a single call. Hunks apply \
-             from top to bottom. Context and removed lines match exactly; use `@@` followed by an \
-             unique exact complete line from the file to start a hunk after that line. A first hunk that \
+            "Create, change, rename and delete files as one atomic patch. Prefer edit_batch for \
+             targeted replacements in existing files; use apply_patch for new, moved or deleted \
+             files. Hunks apply from top to bottom. Context and removed lines match exactly; use \
+             `@@` followed by a unique exact complete line from the file (never unified-diff line \
+             numbers like `@@ -10,5 +10,6 @@`) to start a hunk after that line. A first hunk that \
              occurs more than once needs an anchor; later hunks use the first match after the \
-             preceding one. A hunk of only + lines and no @@ appends to the file. To undo your own work, patch it back — never git reset --hard or git \
-             checkout --, which throw away everyone else's too. The patch is one string:\n\
+             preceding one. A hunk of only + lines and no @@ appends to the file. The patch is \
+             one string:\n\
              *** Begin Patch\n\
              *** Add File: path/to/new.rs\n\
              +every line of the new file, each prefixed with +\n\
@@ -45,9 +46,9 @@ pub(super) fn definitions() -> Vec<Value> {
         (
             "edit_batch",
             "Apply exact old->new text replacements across one or more existing files in a single \
-             atomic call. The whole batch applies or nothing does. Default count is 1 (must match \
-             uniquely); set count: 0 to replace every occurrence in that file. Prefer apply_patch \
-             for adding, moving or deleting files.",
+             atomic call. Prefer this over apply_patch for targeted edits and renames inside \
+             existing files. The whole batch applies or nothing does. Default count is 1 (must \
+             match uniquely); set count: 0 to replace every occurrence in that file.",
             r#"{"type":"object","properties":{"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"count":{"type":"integer","minimum":0,"description":"Expected matches to replace (default 1; 0 replaces all)"}},"required":["path","old","new"]}},"check":{"type":"string","description":"A shell command to run once the batch has applied"}},"required":["edits"]}"#,
         ),
         (
@@ -58,12 +59,13 @@ pub(super) fn definitions() -> Vec<Value> {
              without comment: rg is absent from many containers, grep is not. Output is bounded and \
              the cut is marked — read the rest rather than reasoning from the part you were handed, \
              and add no separators like echo ====, which are noise in the user's terminal.\n\
-             Edit files with apply_patch or edit_batch: cat >, a heredoc or a throwaway script \
+             Edit files with edit_batch or apply_patch: cat >, a heredoc or a throwaway script \
              bypasses the checks that make an edit safe. A formatter or codemod rewriting in bulk \
              is fine, and so is appending to a log or notes file with >> in the command that \
-             produced the line. Backticks and $() still execute, so prefer explicit paths you have \
-             checked over globs and substitutions, and never aim a recursive or destructive command \
-             at a home, root or workspace directory.\n\
+             produced the line. To undo your own work, patch it back — never git reset --hard or \
+             git checkout --, which throw away everyone else's too. Backticks and $() still \
+             execute, so prefer explicit paths you have checked over globs and substitutions, and \
+             never aim a recursive or destructive command at a home, root or workspace directory.\n\
              Every command is a run with a log. One still going when the wait ends keeps running \
              and you are told when it ends, so never sleep or block for minutes. Its stdin is empty: \
              give a command that would ask a question its answer on the command line or through a pipe",

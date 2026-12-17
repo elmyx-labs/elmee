@@ -11,6 +11,10 @@ impl elmee_core::Handler for ToolSet {
         ToolSet::definitions(self)
     }
 
+    fn prepare<'a>(&'a mut self, calls: &'a [ToolCall]) -> PluginFuture<'a, ()> {
+        Box::pin(self.prepare_batch(calls))
+    }
+
     fn execute<'a>(&'a mut self, call: &'a ToolCall) -> PluginFuture<'a, ToolOutcome> {
         Box::pin(self.execute_outcome(call))
     }

@@ -39,7 +39,7 @@ impl Diagnostics {
 
 pub(super) enum Transport {
     /// A child process speaking JSON-RPC over its own pipes.
-    Stdio { child: Child, stdin: Option<ChildStdin>, stdout: BufReader<ChildStdout> },
+    Stdio { child: Option<Child>, stdin: Option<ChildStdin>, stdout: BufReader<ChildStdout> },
     /// Streamable HTTP: one POST per message, answered either with a JSON body
     /// or with an event stream the reply arrives on.
     Http { client: reqwest::Client, url: String, headers: Vec<(String, String)>, session: Option<String> },
@@ -72,13 +72,22 @@ impl Drop for McpServer {
             drain.abort();
         }
         // Hang up first and give the server a moment to leave on its own, so
-        // that what it started — a browser — leaves with it. A kill is what a
-        // server that stays gets, and all a server ever got before.
+        // that what it started — a browser — leaves with it. Wait on a
+        // detached thread rather than blocking the current-thread ACP runtime.
         if let Transport::Stdio { child, stdin, .. } = &mut self.transport {
             drop(stdin.take());
-            let deadline = std::time::Instant::now() + self.exit_grace;
-            while child.try_wait().ok().flatten().is_none() && std::time::Instant::now() < deadline {
-                std::thread::sleep(self.exit_grace / 25);
+            if let Some(mut child) = child.take()
+                && child.try_wait().ok().flatten().is_none()
+            {
+                let grace = self.exit_grace;
+                std::thread::spawn(move || {
+                    let deadline = std::time::Instant::now() + grace;
+                    while child.try_wait().ok().flatten().is_none() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(grace / 25);
+                    }
+                    // Dropping `child` with `kill_on_drop(true)` kills any server still alive.
+                    drop(child);
+                });
             }
         }
     }
@@ -419,7 +428,7 @@ fn spawn(
     let stdin = child.stdin.take().ok_or_else(|| Error::Provider("MCP server has no stdin".into()))?;
     let stdout = child.stdout.take().ok_or_else(|| Error::Provider("MCP server has no stdout".into()))?;
     let drain = child.stderr.take().map(|stderr| diagnostics.drain(stderr));
-    Ok((Transport::Stdio { child, stdin: Some(stdin), stdout: BufReader::new(stdout) }, drain))
+    Ok((Transport::Stdio { child: Some(child), stdin: Some(stdin), stdout: BufReader::new(stdout) }, drain))
 }
 
 pub(super) fn http(url: &str, config: &ServerConfig) -> Result<Transport> {
