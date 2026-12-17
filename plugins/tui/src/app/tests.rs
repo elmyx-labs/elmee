@@ -162,6 +162,38 @@ fn tool_output_uses_the_same_scrollable_panel_as_reports() {
     assert!(app.panel.is_none()); // a new turn dismisses tool output
 }
 
+#[test]
+fn tool_output_pager_cycles_across_all_session_tool_results() {
+    let mut app =
+        App::new("m".into(), "s".into(), super::super::commands::builtin(), std::env::temp_dir(), false);
+    for (id, name, output) in [("1", "exec", "first output"), ("2", "exec", "second output")] {
+        app.apply(Out::Event(AgentEvent::ToolStart {
+            id: id.into(),
+            name: name.into(),
+            arguments: "{}".into(),
+        }));
+        app.apply(Out::Event(AgentEvent::ToolEnd {
+            id: id.into(),
+            name: name.into(),
+            ok: true,
+            duration_ms: 1,
+            output: output.into(),
+        }));
+    }
+
+    app.open_tool_output();
+    assert_eq!(app.panel.as_ref().unwrap().title, "exec  (2/2)");
+    assert_eq!(app.panel.as_ref().unwrap().body, "second output");
+
+    app.step_tool_output(-1);
+    assert_eq!(app.panel.as_ref().unwrap().title, "exec  (1/2)");
+    assert_eq!(app.panel.as_ref().unwrap().body, "first output");
+
+    app.step_tool_output(1);
+    assert_eq!(app.panel.as_ref().unwrap().title, "exec  (2/2)");
+    assert_eq!(app.panel.as_ref().unwrap().body, "second output");
+}
+
 fn busy_app() -> App {
     let mut app =
         App::new("m".into(), "s".into(), super::super::commands::builtin(), std::env::temp_dir(), false);

@@ -547,7 +547,7 @@ fn edit_in_external_editor(initial: &str) -> std::result::Result<Option<String>,
 }
 
 /// Pipe text into the platform clipboard tool (pbcopy / xclip / wl-copy).
-fn copy_to_clipboard(text: &str) -> std::result::Result<String, String> {
+fn copy_to_clipboard(text: &str, what: &str) -> std::result::Result<String, String> {
     let mut started = false;
     let mut failures = Vec::new();
     for tool in [&["pbcopy"][..], &["xclip", "-selection", "clipboard"], &["wl-copy"]] {
@@ -582,7 +582,7 @@ fn copy_to_clipboard(text: &str) -> std::result::Result<String, String> {
         drop(stdin);
         match child.wait() {
             Ok(status) if status.success() => {
-                return Ok("copied the last reply to the clipboard".to_owned());
+                return Ok(format!("copied {what} to the clipboard"));
             }
             Ok(status) => failures.push(format!("{} exited with {status}", tool[0])),
             Err(error) => failures.push(format!("could not wait for {}: {error}", tool[0])),

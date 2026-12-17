@@ -188,8 +188,36 @@ fn while_editing(app: &mut App, worker: &Handle, mode: Mode, intent: Intent, key
         Intent::OpenToolOutput => app.open_tool_output(),
         Intent::PanelUp => scroll_panel(app, -1),
         Intent::PanelDown => scroll_panel(app, 1),
+        Intent::PanelHalfUp => scroll_panel(app, -(page(app) / 2).max(1)),
+        Intent::PanelHalfDown => scroll_panel(app, (page(app) / 2).max(1)),
         Intent::PanelPageUp => scroll_panel(app, -page(app)),
         Intent::PanelPageDown => scroll_panel(app, page(app)),
+        Intent::PanelTop => {
+            if let Some(panel) = &app.panel {
+                panel.offset.set(0);
+            }
+        }
+        Intent::PanelBottom => {
+            if let Some(panel) = &app.panel {
+                panel.offset.set(usize::MAX / 2);
+            }
+        }
+        Intent::PanelPrev => app.step_tool_output(-1),
+        Intent::PanelNext => app.step_tool_output(1),
+        Intent::PanelCopy => {
+            if let Some(body) = app.panel.as_ref().map(|panel| panel.body.clone()) {
+                let report = worker.report.clone();
+                tokio::task::spawn_local(async move {
+                    let result = tokio::task::spawn_blocking(move || copy_to_clipboard(&body, "panel"))
+                        .await
+                        .unwrap_or_else(|error| Err(format!("clipboard task failed: {error}")));
+                    let _ = report.send(match result {
+                        Ok(message) => super::worker::Out::Info(message),
+                        Err(error) => super::worker::Out::Error(error),
+                    });
+                });
+            }
+        }
         Intent::PanelClose => app.panel = None,
         Intent::MenuUp => app.menu_move(-1),
         Intent::MenuDown => app.menu_move(1),
@@ -271,13 +299,19 @@ fn submit(app: &mut App, worker: &Handle) {
         Action::Copy(text) => {
             let report = worker.report.clone();
             tokio::task::spawn_local(async move {
-                let result = tokio::task::spawn_blocking(move || copy_to_clipboard(&text))
+                let result = tokio::task::spawn_blocking(move || copy_to_clipboard(&text, "the last reply"))
                     .await
                     .unwrap_or_else(|error| Err(format!("clipboard task failed: {error}")));
                 let _ = report.send(match result {
                     Ok(message) => super::worker::Out::Info(message),
                     Err(error) => super::worker::Out::Error(error),
                 });
+            });
+        }
+        Action::Diff => {
+            let (report, cwd) = (worker.report.clone(), app.cwd.clone());
+            tokio::task::spawn_local(async move {
+                let _ = report.send(git_diff_panel(&cwd).await);
             });
         }
         Action::New => new_session(app, worker),
@@ -353,6 +387,46 @@ fn scroll_panel(app: &App, delta: isize) {
 
 /// How far a page key moves: what the panel last drew, so the step is the
 /// screenful the user is actually looking at.
+fn git_diff_panel(cwd: &std::path::Path) -> impl std::future::Future<Output = super::worker::Out> {
+    let cwd = cwd.to_path_buf();
+    async move {
+        let script = "git status -sb && echo && git diff --no-color HEAD";
+        let spawned = tokio::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .current_dir(&cwd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn();
+        let child = match spawned {
+            Ok(child) => child,
+            Err(error) => return super::worker::Out::Error(format!("cannot run git diff: {error}")),
+        };
+        let output =
+            match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait_with_output()).await {
+                Ok(Ok(output)) => output,
+                Ok(Err(error)) => return super::worker::Out::Error(format!("git diff failed: {error}")),
+                Err(_) => return super::worker::Out::Error("git diff timed out after 5s".into()),
+            };
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let detail = stderr.trim();
+            return super::worker::Out::Error(if detail.is_empty() {
+                "not a git repository (or no commits yet)".into()
+            } else {
+                format!("git diff failed: {detail}")
+            });
+        }
+        let body = String::from_utf8_lossy(&output.stdout).trim_end().to_owned();
+        if body.lines().count() <= 1 {
+            super::worker::Out::Info("working tree clean".into())
+        } else {
+            super::worker::Out::DiffPanel { title: "git diff".into(), body }
+        }
+    }
+}
+
 fn page(app: &App) -> isize {
     app.panel.as_ref().map_or(1, |panel| panel.page.get() as isize)
 }

@@ -65,10 +65,11 @@ pub(super) fn lines(panel: &Panel, width: usize, budget: usize) -> Vec<Line> {
     // footer cannot promise one the table no longer resolves.
     // A report that fits has nowhere to scroll to, so it offers only the way
     // out.
+    let nav = if panel.tool_index.is_some() { "←→ prev/next · y copy" } else { "y copy" };
     let footer = if body.len() > page {
-        format!("lines {}–{} of {} · {}", top + 1, top + page, body.len(), hints(Mode::Panel))
+        format!("lines {}–{} of {} · {} · {nav}", top + 1, top + page, body.len(), hints(Mode::Panel))
     } else {
-        "Esc close".to_owned()
+        format!("{nav} · Esc close")
     };
     if rows.len() < budget {
         rows.push(Line::from(Span::styled(

@@ -56,6 +56,7 @@ pub fn builtin() -> Vec<Command> {
         built("agents", "show background agents and project peers"),
         built("runs", "show long commands still running"),
         built("copy", "copy the last reply to the clipboard"),
+        built("diff", "show the git working-tree diff in a scrollable panel"),
         built("export", "write the transcript to a Markdown file"),
         built("new", "start a fresh session file"),
         built("resume", "pick a past session of this directory (or /resume PATH)"),
@@ -194,6 +195,7 @@ pub fn route(app: &mut App, line: &str) -> Action {
                 Action::None
             }
         }
+        "diff" => Action::Diff,
         "export" => Action::Export(if arguments.is_empty() {
             "elmee-transcript.md".to_owned()
         } else {

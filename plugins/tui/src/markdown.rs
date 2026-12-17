@@ -234,10 +234,16 @@ fn inline(text: &str) -> Vec<Span> {
         }
         if let Some((label, url, after)) = link_at(rest) {
             push_plain(&mut spans, std::mem::take(&mut plain));
-            spans.push(Span::styled(
+            let mut label_span = Span::styled(
                 label.to_owned(),
                 Style::default().fg(t().accent).add_modifier(Modifier::UNDERLINED),
-            ));
+            );
+            // Only emit OSC 8 links for safe schemes so model/untrusted text
+            // cannot trigger custom URI handlers in the host terminal.
+            if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("file://") {
+                label_span.link = Some(url.to_owned());
+            }
+            spans.push(label_span);
             spans.push(Span::styled(format!(" ({url})"), Style::default().fg(t().muted)));
             rest = after;
             continue;
@@ -377,9 +383,13 @@ mod tests {
     fn links_show_where_they_go_and_tables_line_up() {
         let lines = render("see [the docs](https://x.y/z) now\n| a | bb |\n|---|---|\n| ccc | d |");
         assert_eq!(text(&lines[0]), "see the docs (https://x.y/z) now");
+        assert_eq!(lines[0].spans[1].link.as_deref(), Some("https://x.y/z"));
         assert_eq!(text(&lines[1]), "a    bb");
         assert!(text(&lines[2]).starts_with("───  ──"));
         assert_eq!(text(&lines[3]), "ccc  d ");
         assert!(lines[1].spans[0].style.add_modifier.contains(Modifier::BOLD), "the header is bold");
+
+        let unsafe_link = render("[click](javascript:alert(1))");
+        assert!(unsafe_link[0].spans.iter().all(|span| span.link.is_none()));
     }
 }

@@ -52,6 +52,11 @@ pub enum Out {
         title: String,
         body: String,
     },
+    /// A colorized diff report (e.g. `/diff`) shown in the pager without touching scrollback.
+    DiffPanel {
+        title: String,
+        body: String,
+    },
     Models(Vec<String>),
     ModelChanged {
         model: String,

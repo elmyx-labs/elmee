@@ -332,8 +332,11 @@ fn batched(arguments: &serde_json::Value, cwd: &Path, style: Style) -> Option<Sp
         {
             files.push(path);
         }
-        removed += edit.get("old").and_then(|value| value.as_str()).map_or(0, |text| text.lines().count());
-        added += edit.get("new").and_then(|value| value.as_str()).map_or(0, |text| text.lines().count());
+        let old = edit.get("old").and_then(|value| value.as_str()).unwrap_or_default();
+        let new = edit.get("new").and_then(|value| value.as_str()).unwrap_or_default();
+        let (_, old_mid, new_mid, _) = minimal_line_diff(old, new);
+        removed += old_mid.len();
+        added += new_mid.len();
     }
     let change = format!(" +{added} −{removed}");
     Some(match files[..] {
@@ -435,17 +438,42 @@ fn patch_body(name: &str, arguments: &str) -> Option<String> {
             for edit in edits {
                 let path = edit.get("path")?.as_str()?;
                 lines.push(format!("*** Update File: {path}"));
-                if let Some(old) = edit.get("old").and_then(|field| field.as_str()) {
-                    lines.extend(old.lines().map(|line| format!("-{line}")));
+                let old = edit.get("old").and_then(|field| field.as_str()).unwrap_or_default();
+                let new = edit.get("new").and_then(|field| field.as_str()).unwrap_or_default();
+                let (prefix, old_mid, new_mid, suffix) = minimal_line_diff(old, new);
+                if let Some(context) = prefix.last() {
+                    lines.push(format!(" {context}"));
                 }
-                if let Some(new) = edit.get("new").and_then(|field| field.as_str()) {
-                    lines.extend(new.lines().map(|line| format!("+{line}")));
+                lines.extend(old_mid.iter().map(|line| format!("-{line}")));
+                lines.extend(new_mid.iter().map(|line| format!("+{line}")));
+                if let Some(context) = suffix.first() {
+                    lines.push(format!(" {context}"));
                 }
             }
             Some(lines.join("\n"))
         }
         _ => None,
     }
+}
+
+/// Strip unchanged leading and trailing lines from an `edit_batch` replacement
+/// so the inline diff preview spends its rows on what actually changed.
+fn minimal_line_diff<'a>(
+    old: &'a str,
+    new: &'a str,
+) -> (Vec<&'a str>, Vec<&'a str>, Vec<&'a str>, Vec<&'a str>) {
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+    let prefix_len = old_lines.iter().zip(&new_lines).take_while(|(a, b)| a == b).count();
+    let old_rem = &old_lines[prefix_len..];
+    let new_rem = &new_lines[prefix_len..];
+    let suffix_len = old_rem.iter().rev().zip(new_rem.iter().rev()).take_while(|(a, b)| a == b).count();
+    (
+        old_lines[..prefix_len].to_vec(),
+        old_rem[..old_rem.len() - suffix_len].to_vec(),
+        new_rem[..new_rem.len() - suffix_len].to_vec(),
+        old_rem[old_rem.len() - suffix_len..].to_vec(),
+    )
 }
 
 /// Prefer the human-relevant argument (command/path/query) over raw JSON.
@@ -703,5 +731,19 @@ mod tests {
         );
         assert!(lines[0].spans.iter().any(|span| span.content == "Confirming status"
             && span.style.add_modifier.contains(Modifier::BOLD | Modifier::ITALIC)));
+    }
+
+    #[test]
+    fn edit_batch_preview_strips_unchanged_surrounding_lines_and_counts_real_delta() {
+        let args = serde_json::json!({
+            "edits": [{
+                "path": "src/lib.rs",
+                "old": "fn a() {}\nfn b() {\n    old_call();\n}\nfn c() {}",
+                "new": "fn a() {}\nfn b() {\n    new_call();\n}\nfn c() {}",
+            }]
+        });
+        let lines = row("edit_batch", args, Some("Applied"), true);
+        assert_eq!(lines[0], "✔ edit_batch src/lib.rs +1 −1");
+        assert_eq!(lines[1..], ["  │  fn b() {", "  │ -    old_call();", "  │ +    new_call();", "  │  }"]);
     }
 }

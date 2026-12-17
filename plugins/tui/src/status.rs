@@ -34,17 +34,28 @@ pub(super) fn status_line(app: &App, width: usize) -> Line {
     } else if app.busy {
         let elapsed = app.started_at.map_or(0, |at| at.elapsed().as_secs());
         // What it is waiting on, not only that it is waiting: a model that is
-        // thinking and a test suite that is running are different waits.
-        let doing = app.cells.iter().rev().find_map(|cell| match cell {
-            super::app::Cell::Tool { name, output: None, .. } => Some(name.as_str()),
-            _ => None,
-        });
+        // thinking, compacting, or running a parallel batch of tools are
+        // distinct waits.
+        let doing = if app.compacting {
+            "compacting".to_owned()
+        } else {
+            let mut active_count = 0usize;
+            let mut last_name: Option<&str> = None;
+            for cell in &app.cells {
+                if let super::app::Cell::Tool { name, output: None, .. } = cell {
+                    active_count += 1;
+                    last_name = Some(name.as_str());
+                }
+            }
+            match (active_count, last_name) {
+                (0, _) => "thinking".to_owned(),
+                (1, Some(name)) => super::cells::label(name),
+                (n, Some(name)) => format!("{} ×{n}", super::cells::label(name)),
+                _ => "thinking".to_owned(),
+            }
+        };
         Span::styled(
-            format!(
-                " {} {} {elapsed}s · Esc twice stops ",
-                SPINNER[app.spinner % SPINNER.len()],
-                doing.unwrap_or("thinking")
-            ),
+            format!(" {} {doing} {elapsed}s · Esc twice stops ", SPINNER[app.spinner % SPINNER.len()]),
             Style::default().fg(t().accent),
         )
     } else {
@@ -63,15 +74,28 @@ pub(super) fn status_line(app: &App, width: usize) -> Line {
     } else {
         format!("· @{} {company}", app.identity)
     };
+    let cache = if app.cached_input_tokens > 0 && app.tokens.0 > 0 {
+        format!("{}% cache · ", (app.cached_input_tokens * 100) / app.tokens.0)
+    } else {
+        String::new()
+    };
     // A raw character count means nothing without the room it fills, and the
     // room is shown too: one sized on a guess is otherwise found out by
-    // running into it.
-    let context = match app.compact_chars {
+    // running into it. Color warns as the compaction ceiling approaches.
+    let (context, context_color) = match app.compact_chars {
         // Rounded up: a context that has anything in it is not at zero.
         Some(limit) if limit > 0 => {
-            format!("{}% of {} ctx", (app.context_chars * 100).div_ceil(limit), tokens(limit / 4))
+            let pct = (app.context_chars * 100).div_ceil(limit);
+            let color = if pct >= 85 {
+                t().error
+            } else if pct >= 65 {
+                t().warning
+            } else {
+                t().muted
+            };
+            (format!("{pct}% of {} ctx", tokens(limit / 4)), color)
         }
-        _ => format!("{} ctx", kchars(app.context_chars)),
+        _ => (format!("{} ctx", kchars(app.context_chars)), t().muted),
     };
     let fixed = state.width();
     // Widest first; each fallback gives up the next-least-useful part.
@@ -79,13 +103,13 @@ pub(super) fn status_line(app: &App, width: usize) -> Line {
     // state chip: it is what a person has just changed and what makes an answer
     // readable, while the name this agent answers to changes once a session.
     let tails = [
-        format!(
-            "{identity}· {context} · {} · {} · reason:{} {queued}",
-            app.model, app.session, app.reasoning_effort
+        (
+            identity.as_str(),
+            format!(" · {cache}{} · {} · reason:{} {queued}", app.model, app.session, app.reasoning_effort),
         ),
-        format!("{identity}· {context} · {} · reason:{} {queued}", app.model, app.reasoning_effort),
-        format!("· {context} · {} · reason:{} {queued}", app.model, app.reasoning_effort),
-        format!("· {context} "),
+        (identity.as_str(), format!(" · {cache}{} · reason:{} {queued}", app.model, app.reasoning_effort)),
+        ("", format!(" · {} · reason:{} {queued}", app.model, app.reasoning_effort)),
+        ("", " ".to_owned()),
     ];
     // Past the narrowest fallback there is nothing left to give up, so what
     // remains is cut rather than allowed to run off the window: the state chip
@@ -93,11 +117,25 @@ pub(super) fn status_line(app: &App, width: usize) -> Line {
     if fixed >= width {
         return Line::from(Span::styled(fit(&state.content, width), state.style));
     }
-    let tail = tails
-        .iter()
-        .find(|tail| fixed + UnicodeWidthStr::width(tail.as_str()) <= width)
-        .map_or_else(|| fit(tails.last().expect("a non-empty fallback list"), width - fixed), Clone::clone);
-    Line::from(vec![state, Span::styled(tail, Style::default().fg(t().muted))])
+    let muted = Style::default().fg(t().muted);
+    let ctx_style = Style::default().fg(context_color);
+    for (prefix, suffix) in &tails {
+        let prefix_part = format!("{prefix}· ");
+        let total = fixed
+            + UnicodeWidthStr::width(prefix_part.as_str())
+            + UnicodeWidthStr::width(context.as_str())
+            + UnicodeWidthStr::width(suffix.as_str());
+        if total <= width {
+            return Line::from(vec![
+                state,
+                Span::styled(prefix_part, muted),
+                Span::styled(context, ctx_style),
+                Span::styled(suffix.clone(), muted),
+            ]);
+        }
+    }
+    let narrow = format!("· {context} ");
+    Line::from(vec![state, Span::styled(fit(&narrow, width - fixed), ctx_style)])
 }
 /// Who is working in this project, mine and otherwise, in one list.
 ///
@@ -251,5 +289,40 @@ mod tests {
         let report = usage(&app);
         assert!(report.contains("75% cached"), "{report}");
         assert!(report.contains("quota   42 remaining · resets 12s"), "{report}");
+    }
+
+    #[test]
+    fn status_line_shows_compacting_parallel_tools_cache_hit_and_context_warning_colors() {
+        let mut app =
+            App::new("m".into(), "s".into(), crate::commands::builtin(), std::env::temp_dir(), false);
+        app.busy = true;
+        app.compact_chars = Some(100_000);
+        app.context_chars = 70_000;
+        app.tokens = (1_000, 100);
+        app.cached_input_tokens = 800;
+        app.apply_event(elmee_core::AgentEvent::ToolStart {
+            id: "1".into(),
+            name: "exec".into(),
+            arguments: "{}".into(),
+        });
+        app.apply_event(elmee_core::AgentEvent::ToolStart {
+            id: "2".into(),
+            name: "exec".into(),
+            arguments: "{}".into(),
+        });
+
+        let line = status_line(&app, 180);
+        let text = line.text();
+        assert!(text.contains("exec ×2"), "{text}");
+        assert!(text.contains("80% cache"), "{text}");
+        let ctx_span = line.spans.iter().find(|span| span.content.contains("70% of")).unwrap();
+        assert_eq!(ctx_span.style.fg, Some(t().warning));
+
+        app.context_chars = 90_000;
+        app.apply_event(elmee_core::AgentEvent::Compacting { text: String::new() });
+        let compacting_line = status_line(&app, 180);
+        assert!(compacting_line.text().contains("compacting"), "{}", compacting_line.text());
+        let hot_span = compacting_line.spans.iter().find(|span| span.content.contains("90% of")).unwrap();
+        assert_eq!(hot_span.style.fg, Some(t().error));
     }
 }

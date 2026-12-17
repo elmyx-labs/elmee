@@ -92,6 +92,8 @@ pub enum Action {
         arguments: String,
     },
     Copy(String),
+    /// Show the current git working-tree diff in a colorized panel.
+    Diff,
     /// Ask the endpoints what they serve, behind a picker that is already up.
     RefreshModels,
     Export(String),
@@ -219,8 +221,10 @@ pub fn model_items(cwd: &std::path::Path, models: Vec<String>) -> Vec<(String, S
 pub struct Panel {
     pub title: String,
     pub body: String,
-    /// A tool's output, whose diff lines are coloured; a report is plain text.
+    /// A tool's output or git diff, whose diff lines are coloured; a report is plain text.
     pub tool: bool,
+    /// Position among the session's non-empty tool results when browsing via Ctrl+O.
+    pub tool_index: Option<usize>,
     /// Where the view starts and how much of it one screen holds. A key can
     /// only ask to move; drawing settles what that meant, because the room a
     /// panel gets is decided by the layout and by nothing else.
@@ -230,7 +234,14 @@ pub struct Panel {
 
 impl Panel {
     pub fn new(title: impl Into<String>, body: impl Into<String>) -> Self {
-        Self { title: title.into(), body: body.into(), tool: false, offset: 0.into(), page: 1.into() }
+        Self {
+            title: title.into(),
+            body: body.into(),
+            tool: false,
+            tool_index: None,
+            offset: 0.into(),
+            page: 1.into(),
+        }
     }
 
     pub fn scroll(&self, delta: isize) {
@@ -250,6 +261,7 @@ pub struct App {
     /// Cells [0..flushed) are already printed into the terminal scrollback.
     pub flushed: usize,
     pub busy: bool,
+    pub compacting: bool,
     pub spinner: usize,
     pub started_at: Option<Instant>,
     pub context_chars: usize,
@@ -327,6 +339,7 @@ impl App {
             finding_files: false,
             flushed: 0,
             busy: false,
+            compacting: false,
             spinner: 0,
             started_at: None,
             tokens: (0, 0),
@@ -389,6 +402,7 @@ impl App {
             Out::Event(event) => self.apply_event(event),
             Out::Done { error, aborted } => {
                 self.busy = false;
+                self.compacting = false;
                 self.started_at = None;
                 self.clear_stop_confirmation();
                 self.finish_streams();
@@ -536,6 +550,12 @@ impl App {
                 self.confirmation = None;
                 self.panel = Some(Panel::new(title, body));
             }
+            Out::DiffPanel { title, body } => {
+                self.confirmation = None;
+                let mut panel = Panel::new(title, body);
+                panel.tool = true;
+                self.panel = Some(panel);
+            }
             Out::Status { context_chars, compact_chars, window } => {
                 (self.context_chars, self.compact_chars, self.window) = (context_chars, compact_chars, window)
             }
@@ -613,11 +633,14 @@ impl App {
             }
             // Said rather than asked: this happens mid-turn, with nobody to
             // ask, so the person finds out by being told it happened.
-            AgentEvent::Compacting { .. } => {}
-            AgentEvent::Compacted { notes, .. } => self.cells.push(Cell::Info(match notes {
-                0 => "context compacted".to_owned(),
-                kept => format!("context compacted · {kept} note(s) kept in project memory"),
-            })),
+            AgentEvent::Compacting { .. } => self.compacting = true,
+            AgentEvent::Compacted { notes, .. } => {
+                self.compacting = false;
+                self.cells.push(Cell::Info(match notes {
+                    0 => "context compacted".to_owned(),
+                    kept => format!("context compacted · {kept} note(s) kept in project memory"),
+                }));
+            }
             AgentEvent::ModelEnd { input_tokens, output_tokens, metrics, .. } => {
                 self.tokens = (self.tokens.0 + input_tokens, self.tokens.1 + output_tokens);
                 if let Some(metrics) = metrics {
@@ -668,18 +691,53 @@ impl App {
         }
     }
 
+    /// Non-empty completed tool outputs in chronological order, for `Ctrl+O` browsing.
+    fn tool_outputs(&self) -> Vec<(String, String)> {
+        self.cells
+            .iter()
+            .filter_map(|cell| {
+                let Cell::Tool { name, arguments, output: Some(output), ok, .. } = cell else { return None };
+                let body = super::cells::tool_body(name, arguments, output, *ok);
+                if body.trim().is_empty() {
+                    return None;
+                }
+                Some((super::cells::label(name), body))
+            })
+            .collect()
+    }
+
     /// Open the newest nonempty tool result in the same pager as reports.
     pub fn open_tool_output(&mut self) {
-        self.panel = self.cells.iter().rev().find_map(|cell| {
-            let Cell::Tool { name, arguments, output: Some(output), ok, .. } = cell else { return None };
-            let body = super::cells::tool_body(name, arguments, output, *ok);
-            if body.trim().is_empty() {
-                return None;
-            }
-            let mut panel = Panel::new(super::cells::label(name), body);
-            panel.tool = true;
-            Some(panel)
-        });
+        let outputs = self.tool_outputs();
+        if let Some(last) = outputs.len().checked_sub(1) {
+            self.show_tool_output(&outputs, last);
+        }
+    }
+
+    /// Step to an older (-1) or newer (+1) tool output while the tool pager is open.
+    pub fn step_tool_output(&mut self, delta: isize) {
+        let Some(current) = self.panel.as_ref().and_then(|panel| panel.tool_index) else { return };
+        let outputs = self.tool_outputs();
+        if outputs.is_empty() {
+            return;
+        }
+        let target = current.saturating_add_signed(delta).min(outputs.len() - 1);
+        if target != current {
+            self.show_tool_output(&outputs, target);
+        }
+    }
+
+    fn show_tool_output(&mut self, outputs: &[(String, String)], index: usize) {
+        let (label, body) = &outputs[index];
+        let title = if outputs.len() > 1 {
+            format!("{label}  ({}/{})", index + 1, outputs.len())
+        } else {
+            label.clone()
+        };
+        let mut panel = Panel::new(title, body.clone());
+        panel.tool = true;
+        panel.tool_index = Some(index);
+        self.panel = Some(panel);
     }
 
     /// The whole transcript as Markdown, for /export.
