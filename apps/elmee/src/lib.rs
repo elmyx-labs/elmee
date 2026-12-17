@@ -312,11 +312,10 @@ async fn compose(
     // The resolved allowlist is the one authority for every tool namespace.
     let offered =
         |name: &str| config.tools.as_ref().is_none_or(|allowed| allowed.iter().any(|tool| tool == name));
-    // Background agents are a frontend capability; a bare one-shot run has no
-    // runtime to answer them, so they are only offered when one exists. What
-    // they need said rides in their own descriptions, so nothing else here has
-    // to remember to say it.
-    if interactive {
+    // Background agents are a root-session frontend capability; subagents
+    // (`agent_depth > 0`) are refused from spawning further children, so do not
+    // pay ~1k tokens/turn advertising tools they cannot call.
+    if interactive && config.agent_depth == 0 {
         let host = host_tools(model_aliases.roster().as_deref());
         let any_offered =
             host.iter().any(|definition| definition["function"]["name"].as_str().is_some_and(offered));

@@ -137,12 +137,30 @@ pub enum CompletionStatus {
 
 impl Envelope {
     /// Preserve routing context when the runtime renders a message for a model.
+    /// Self-describing fenced harness events carry their own attributes and do
+    /// not need a redundant null-heavy JSON header.
     pub fn agent_input(&self) -> String {
-        let metadata = serde_json::json!({
-            "id": self.id, "from": self.from, "kind": self.kind,
-            "in_reply_to": self.in_reply_to, "status": self.status,
-        });
-        format!("mesh {metadata}\n{}", self.prompt)
+        if self.from.is_none()
+            && self.in_reply_to.is_none()
+            && (self.prompt.starts_with("<background_task_")
+                || self.prompt.starts_with("<external_event")
+                || self.prompt.starts_with("<run_"))
+        {
+            return self.prompt.clone();
+        }
+        let mut meta = serde_json::Map::new();
+        meta.insert("id".into(), serde_json::json!(self.id));
+        if let Some(from) = &self.from {
+            meta.insert("from".into(), serde_json::json!(from));
+        }
+        meta.insert("kind".into(), serde_json::json!(self.kind));
+        if let Some(reply) = &self.in_reply_to {
+            meta.insert("in_reply_to".into(), serde_json::json!(reply));
+        }
+        if let Some(status) = &self.status {
+            meta.insert("status".into(), serde_json::json!(status));
+        }
+        format!("mesh {}\n{}", serde_json::Value::Object(meta), self.prompt)
     }
 
     pub fn expects_reply(&self) -> bool {

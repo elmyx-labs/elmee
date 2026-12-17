@@ -151,25 +151,44 @@ fn questions(params: &Value) -> Vec<(String, Question)> {
     fields
         .into_iter()
         .map(|(name, field)| {
-            let labels = field["enum"].as_array().into_iter().flatten();
-            let descriptions = field["enumDescriptions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .chain(std::iter::repeat(&Value::Null));
-            let question = Question {
-                header: field["title"].as_str().unwrap_or(name).to_owned(),
-                question: field["description"]
-                    .as_str()
-                    .map_or_else(|| text(&params["message"]), str::to_owned),
-                options: labels
+            let multi_select = field["type"].as_str() == Some("array");
+            let options: Vec<OptionItem> = if multi_select {
+                field
+                    .pointer("/items/anyOf")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|item| OptionItem {
+                        label: item["const"]
+                            .as_str()
+                            .or_else(|| item["title"].as_str())
+                            .unwrap_or_default()
+                            .to_owned(),
+                        description: text(&item["description"]),
+                    })
+                    .collect()
+            } else {
+                let labels = field["enum"].as_array().into_iter().flatten();
+                let descriptions = field["enumDescriptions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .chain(std::iter::repeat(&Value::Null));
+                labels
                     .zip(descriptions)
                     .map(|(label, description)| OptionItem {
                         label: text(label),
                         description: text(description),
                     })
-                    .collect(),
-                multi_select: false,
+                    .collect()
+            };
+            let question = Question {
+                header: field["title"].as_str().unwrap_or(name).to_owned(),
+                question: field["description"]
+                    .as_str()
+                    .map_or_else(|| text(&params["message"]), str::to_owned),
+                options,
+                multi_select,
             };
             (name.clone(), question)
         })
@@ -183,7 +202,14 @@ fn filled(fields: &[(String, Question)], response: InteractionResponse) -> Value
             let content: serde_json::Map<String, Value> = fields
                 .iter()
                 .zip(answers)
-                .map(|((name, _), answer)| (name.clone(), Value::String(answer.join(", "))))
+                .map(|((name, question), answer)| {
+                    let value = if question.multi_select {
+                        Value::Array(answer.into_iter().map(Value::String).collect())
+                    } else {
+                        Value::String(answer.join(", "))
+                    };
+                    (name.clone(), value)
+                })
                 .collect();
             json!({ "action": "accept", "content": content })
         }

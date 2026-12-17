@@ -21,9 +21,7 @@ use std::{
     },
 };
 
-use elmee_core::{
-    BackgroundEvent, InteractionRequest, InteractionResponse, Interactor, message::ToolCall, unique,
-};
+use elmee_core::{BackgroundEvent, InteractionRequest, InteractionResponse, Interactor, message::ToolCall};
 
 use elmee_plugin_mesh::{self as mesh, Envelope, Registration, peers_of as peers};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -282,7 +280,7 @@ impl Runtime {
         fs::create_dir_all(base.join("inbox").join(&name))?;
         let (events, rx) = mpsc::unbounded_channel();
         let identity = BackgroundEvent {
-            id: unique("identity"),
+            id: format!("identity:{name}"),
             prompt: format!(
                 "<agent_identity name=\"@{name}\">Use this project-visible name as your role and address when coordinating with peers.</agent_identity>"
             ),

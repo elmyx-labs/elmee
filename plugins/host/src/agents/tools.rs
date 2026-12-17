@@ -14,22 +14,13 @@
 /// told about models anywhere else. Built once at startup and unchanged for the
 /// session, so it rides inside the cached prefix like every other schema.
 fn spawn_description(roster: Option<&str>) -> String {
-    let base = "Start an independent background agent — another elmee, or a program the project \
-                declares. Returns at once with an id, never \
-                with an answer: the report arrives later as its own message. Each agent is a \
-                separate process with its own context and its own cold cache, so it costs far more \
-                than doing the work here — reach for one only when parts can genuinely run at the \
-                same time, or the work must outlive this session. Not for anything you would \
-                finish yourself in a few calls. Having delegated, do not also do it yourself. \
-                Parallel agents fail by making conflicting assumptions, not by working slowly: \
-                give each one its objective, the constraints it must honour, and the report you \
-                expect back. Fan out readers freely; keep writers in one lane unless the work \
-                genuinely splits by path — agents run in this same working directory, nothing \
-                enforces a split, and two agents editing one file lose one of the two edits \
-                silently. To verify a claim that matters, ask a fresh agent to REFUTE it rather \
-                than review it, and treat \"I could not refute it\" as the only passing answer; \
-                when sweeping for an unknown number of findings, stop only after two rounds \
-                surface nothing new";
+    let base = "Start an independent background agent (another elmee or a declared ACP agent). \
+                Returns at once with an id; its report arrives later as a message. Each agent runs \
+                in a separate process with a cold cache, so delegate only when work can genuinely \
+                run in parallel or outlive this session — not for a few quick calls. Do not repeat \
+                delegated work yourself. Give each agent its objective, constraints, paths, and \
+                expected report. Fan out readers freely; keep writers on disjoint paths because \
+                all agents share this working directory";
     match roster {
         None => base.to_owned(),
         Some(roster) => format!("{base}. {roster}"),
@@ -50,7 +41,7 @@ pub fn host_tools(roster: Option<&str>) -> Vec<serde_json::Value> {
         tool(
             "spawn_agent",
             &spawn_description(roster),
-            r#"{"type":"object","properties":{"name":{"type":"string","description":"Short unique name"},"task":{"type":"string","description":"Self-contained task with paths, constraints, and expected report"},"mode":{"type":"string","enum":["research","workspace"],"default":"research","description":"What kind of work this is. It selects the model your models.json declares for that word, and labels the task in the agent list; it grants nothing, since a child can reach whatever this session can"},"model":{"type":"string","description":"Which model this agent runs on: a declared alias, or a provider/model spec. Omit to take this session's model — never invent one, and never put a role name here"},"role":{"type":"string","description":"What this agent is: a role the project declares in .elmee/roles. Gives it instructions and narrows the skills and tools it is offered"},"agent":{"type":"string","description":"Another program in place of elmee: an agent the project declares in .elmee/agents.json, any that speaks the Agent Client Protocol on stdio. It brings its own model and tools; model and role do not apply, and send_to_agent cannot reach it"},"schema":{"type":"string","description":"Optional JSON Schema; the agent must end its report with one matching JSON object, so results can be consumed without parsing prose"}},"required":["name","task"]}"#,
+            r#"{"type":"object","properties":{"name":{"type":"string","description":"Short unique name"},"task":{"type":"string","description":"Self-contained task with paths, constraints, and expected report"},"mode":{"type":"string","enum":["research","workspace"],"default":"research","description":"Work kind: selects the model alias for that word and defaults role to research for research mode"},"model":{"type":"string","description":"Declared alias or provider/model spec; omit to inherit this session's model"},"role":{"type":"string","description":"Role from .elmee/roles or built-in (research, workspace); sets instructions and narrows tools/skills"},"agent":{"type":"string","description":"Declared external ACP agent from .elmee/agents.json (model, role and send_to_agent do not apply)"},"schema":{"type":"string","description":"Optional JSON Schema the agent's final report must end with"}},"required":["name","task"]}"#,
         ),
         tool(
             "send_to_agent",
