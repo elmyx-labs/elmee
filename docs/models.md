@@ -90,7 +90,8 @@ Supported provider protocol values are `openai-completions` and
 endpoint). Built-in `ollama` also honours `ELMEE_BASE_URL` when set, uses
 Ollama's native `/api/chat` endpoint with `"truncate": false` (falling back to
 `/v1/chat/completions` on 404) so long contexts fail loudly instead of losing
-their system prompt silently, and reads `num_ctx` from `/api/show`. Endpoints
+their system prompt silently, and reads the actually loaded `context_length`
+from `/api/ps` (or explicit `num_ctx` from `/api/show` parameters). Endpoints
 are declared, never guessed by probing.
 
 Top-level `"fallbacks"` in `~/.elmee/models.json` lists backup model specs to

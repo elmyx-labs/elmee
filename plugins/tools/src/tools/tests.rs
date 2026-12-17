@@ -656,6 +656,14 @@ async fn a_tool_set_that_ends_its_runs_stops_them_when_it_is_dropped_and_others_
     tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
     assert!(!root.join("ended").exists(), "the run outlived the session that started it");
     assert!(root.join("kept").exists(), "a terminal's run is left to finish");
+    cleanup(&root);
+}
+
+fn cleanup(root: &std::path::Path) {
+    if let Some(state) = elmee_plugin_paths::project_state_directory(root).parent() {
+        let _ = fs::remove_dir_all(state);
+    }
+    let _ = fs::remove_dir_all(root);
 }
 
 #[tokio::test]
@@ -712,7 +720,7 @@ async fn edit_batch_applies_atomically_supports_replace_all_and_diagnoses_misses
     );
     assert_eq!(fs::read_to_string(root.join("a.rs")).unwrap(), "let fresh = 1;\nlet other = fresh + 1;\n");
     assert_eq!(fs::read_to_string(root.join("b.rs")).unwrap(), "ok1\r\nok2\r\n");
-    fs::remove_dir_all(root).unwrap();
+    cleanup(&root);
 }
 
 #[tokio::test]
@@ -742,5 +750,30 @@ async fn exec_warns_when_a_pipeline_masks_exit_status_and_windows_minified_lines
         "{giant}"
     );
     assert!(giant.len() < 1500, "long single line should be windowed: {}", giant.len());
-    fs::remove_dir_all(root).unwrap();
+    cleanup(&root);
+}
+
+#[tokio::test]
+async fn prepare_batch_runs_independent_exec_calls_concurrently() {
+    use elmee_core::Handler;
+
+    let root = std::env::temp_dir().join(elmee_core::unique("exec-parallel"));
+    fs::create_dir_all(&root).unwrap();
+    let mut tools = ToolSet::discover(root.clone()).unwrap();
+    let calls = vec![
+        ToolCall::new("1", "exec", r#"{"command":"sleep 0.25 && echo one"}"#),
+        ToolCall::new("2", "exec", r#"{"command":"sleep 0.25 && echo two"}"#),
+        ToolCall::new("3", "exec", r#"{"command":"sleep 0.25 && echo three"}"#),
+    ];
+    let started = std::time::Instant::now();
+    Handler::prepare(&mut tools, &calls).await;
+    let first = Handler::execute(&mut tools, &calls[0]).await;
+    let second = Handler::execute(&mut tools, &calls[1]).await;
+    let third = Handler::execute(&mut tools, &calls[2]).await;
+    let elapsed = started.elapsed();
+    assert!(first.ok && first.output.trim() == "one", "{}", first.output);
+    assert!(second.ok && second.output.trim() == "two", "{}", second.output);
+    assert!(third.ok && third.output.trim() == "three", "{}", third.output);
+    assert!(elapsed < std::time::Duration::from_millis(650), "batch ran sequentially: {elapsed:?}");
+    cleanup(&root);
 }

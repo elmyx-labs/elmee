@@ -13,5 +13,8 @@ async fn command_output_is_bounded_and_keeps_its_last_words() {
     let (out, _) = tools.execute(&ToolCall::new("1", "exec", flood)).await;
     assert!(out.len() <= 51 * 1024 + 200, "unbounded command output: {}", out.len());
     assert!(out.contains("the-end") && out.contains("[exit status: 3]"), "the tail is what is kept");
+    if let Some(state) = elmee_plugin_paths::project_state_directory(&root).parent() {
+        let _ = std::fs::remove_dir_all(state);
+    }
     std::fs::remove_dir_all(root).unwrap();
 }

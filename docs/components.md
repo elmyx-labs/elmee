@@ -190,11 +190,14 @@ from an MCP request to its result, spoken to in the stateless revision, so the
 plugin never learns what is on the other end. A project's declarations are read after the
 user's and cannot shadow a server name the user has already given.
 
-Servers are connected once, when the agent is composed; a server that cannot
-start degrades to a warning in the report rather than failing the session. When
-connected servers expose more than twelve tools, the plugin automatically folds
-them behind two prefix-preserving gateway tools (`mcp_describe` and `mcp_call`)
-so large MCP tool catalogs do not bloat or destabilize the cached prompt prefix.
+Servers are connected concurrently once when the agent is composed, merged in
+deterministic sorted order so tool schemas remain prefix-stable; a server that
+cannot start degrades to a warning in the report rather than failing the
+session, and stdio servers reap off the current-thread runtime on drop. When
+connected servers expose more than twelve tools or more than 16 KiB of schemas,
+the plugin automatically folds them behind two prefix-preserving gateway tools
+(`mcp_describe` and `mcp_call`) with a fenced `<mcp_tools>` catalogue so large
+MCP surfaces do not bloat or destabilize the cached prompt prefix.
 
 ## Persistence and observation
 

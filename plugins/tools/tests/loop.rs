@@ -230,6 +230,11 @@ async fn a_snapshot_owed_with_the_prompt_lands_before_any_tool_writes() {
         "before",
         "and what it recorded is the tree as it stood before the tool wrote"
     );
+    if let Some(home) = std::env::var_os("HOME") {
+        let hash = elmee_plugin_paths::workspace_hash(&cwd);
+        let _ =
+            fs::remove_dir_all(std::path::PathBuf::from(&home).join(format!(".elmee/snapshots/{hash:016x}")));
+    }
     let _ = fs::remove_dir_all(cwd);
 }
 
