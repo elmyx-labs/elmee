@@ -8,8 +8,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-elmee-core = { version = "0.3.4", path = "../../core" }
-elmee-plugin-project = { version = "0.3.4", path = "../project" }
-elmee-plugin-process = { version = "0.3.4", path = "../process" }
-elmee-plugin-tools = { version = "0.3.4", path = "../tools" }
+elmee-core = { version = "0.3.5", path = "../../core" }
+elmee-plugin-project = { version = "0.3.5", path = "../project" }
+elmee-plugin-process = { version = "0.3.5", path = "../process" }
+elmee-plugin-tools = { version = "0.3.5", path = "../tools" }
 tokio = { version = "1", features = ["macros", "process", "rt", "time"] }
