@@ -720,6 +720,44 @@ async fn edit_batch_applies_atomically_supports_replace_all_and_diagnoses_misses
     );
     assert_eq!(fs::read_to_string(root.join("a.rs")).unwrap(), "let fresh = 1;\nlet other = fresh + 1;\n");
     assert_eq!(fs::read_to_string(root.join("b.rs")).unwrap(), "ok1\r\nok2\r\n");
+
+    // Empty `old` creates a new file atomically and refuses to overwrite an existing one.
+    let (created, ok) = tools
+        .execute(&batch(
+            "4",
+            serde_json::json!({
+                "edits": [{ "path": "nested/new.rs", "old": "", "new": "pub fn created() {}\n" }]
+            }),
+        ))
+        .await;
+    assert!(ok && created.contains("A nested/new.rs"), "{created}");
+    assert_eq!(fs::read_to_string(root.join("nested/new.rs")).unwrap(), "pub fn created() {}\n");
+
+    let (refused, ok) = tools
+        .execute(&batch(
+            "5",
+            serde_json::json!({
+                "edits": [{ "path": "nested/new.rs", "old": "", "new": "clobber" }]
+            }),
+        ))
+        .await;
+    assert!(!ok && refused.contains("already exists"), "{refused}");
+    assert_eq!(fs::read_to_string(root.join("nested/new.rs")).unwrap(), "pub fn created() {}\n");
+
+    // If a later edit in the batch fails, a newly staged file is never created on disk.
+    let (rolled_back, ok) = tools
+        .execute(&batch(
+            "6",
+            serde_json::json!({
+                "edits": [
+                    { "path": "ghost.rs", "old": "", "new": "nope" },
+                    { "path": "a.rs", "old": "nonexistent", "new": "x" }
+                ]
+            }),
+        ))
+        .await;
+    assert!(!ok && rolled_back.contains("nothing in this batch was written"), "{rolled_back}");
+    assert!(!root.join("ghost.rs").exists());
     cleanup(&root);
 }
 

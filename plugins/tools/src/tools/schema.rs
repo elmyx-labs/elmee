@@ -23,8 +23,8 @@ pub(super) fn definitions() -> Vec<Value> {
         (
             "apply_patch",
             "Create, change, rename and delete files as one atomic patch. Prefer edit_batch for \
-             targeted replacements in existing files; use apply_patch for new, moved or deleted \
-             files. Hunks apply from top to bottom. Context and removed lines match exactly; use \
+             targeted edits and creating new files; use apply_patch for moving or deleting files. \
+             Hunks apply from top to bottom. Context and removed lines match exactly; use \
              `@@` followed by a unique exact complete line from the file (never unified-diff line \
              numbers like `@@ -10,5 +10,6 @@`) to start a hunk after that line. A first hunk that \
              occurs more than once needs an anchor; later hunks use the first match after the \
@@ -45,9 +45,10 @@ pub(super) fn definitions() -> Vec<Value> {
         ),
         (
             "edit_batch",
-            "Apply exact old->new text replacements across one or more existing files in a single \
-             atomic call. Prefer this over apply_patch for targeted edits and renames inside \
-             existing files. The whole batch applies or nothing does. Default count is 1 (must \
+            "Apply exact old->new text replacements across one or more files in a single atomic \
+             call, or create a new file by setting old to \"\" (refuses if the file already \
+             exists). Prefer this over apply_patch for targeted edits, renames inside files and \
+             creating new files. The whole batch applies or nothing does. Default count is 1 (must \
              match uniquely); set count: 0 to replace every occurrence in that file.",
             r#"{"type":"object","properties":{"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"count":{"type":"integer","minimum":0,"description":"Expected matches to replace (default 1; 0 replaces all)"}},"required":["path","old","new"]}},"check":{"type":"string","description":"A shell command to run once the batch has applied"}},"required":["edits"]}"#,
         ),

@@ -202,31 +202,46 @@ pub(super) fn apply(workspace: &mut Workspace, args: &PatchArgs) -> Result<Strin
 }
 
 /// Apply an atomic batch of exact `old -> new` replacements across one or more
-/// existing files, sharing the fingerprint verification and rollback guarantees
-/// of `apply_patch`.
+/// files — or create a new file when `old` is empty — sharing the fingerprint
+/// verification and rollback guarantees of `apply_patch`.
 pub(super) fn apply_batch(workspace: &mut Workspace, args: &EditBatchArgs) -> Result<String> {
     if args.edits.is_empty() {
         return Err(Error::Tool("edits must contain at least one edit".into()));
     }
     let mut staged: Vec<Stage> = Vec::new();
-    let mut touched: Vec<String> = Vec::new();
+    let mut touched: Vec<(String, char)> = Vec::new();
     for (index, item) in args.edits.iter().enumerate() {
-        let (relative, disk, expected) = workspace.edit_source(&item.path)?;
-        let current = staged
-            .iter()
-            .rev()
-            .find_map(|stage| match stage {
-                Stage::Write { relative: at, text, .. } if *at == relative => Some(text.clone()),
-                _ => None,
-            })
-            .unwrap_or(disk);
-        let original_expected = staged
-            .iter()
-            .find_map(|stage| match stage {
-                Stage::Write { relative: at, expected, .. } if *at == relative => *expected,
-                _ => None,
-            })
-            .unwrap_or(expected);
+        if item.old.is_empty() {
+            let relative = workspace.creation_target(&item.path)?;
+            if staged
+                .iter()
+                .any(|stage| matches!(stage, Stage::Write { relative: at, .. } if *at == relative))
+            {
+                return Err(Error::Tool(format!(
+                    "edit {} of {} cannot create {} twice in one batch; pass non-empty old text to edit it",
+                    index + 1,
+                    args.edits.len(),
+                    item.path
+                )));
+            }
+            staged.push(Stage::Write { relative, text: item.new.clone(), expected: None });
+            if !touched.iter().any(|(seen, _)| seen == &item.path) {
+                touched.push((item.path.clone(), 'A'));
+            }
+            continue;
+        }
+        let target = workspace.resolve(&item.path)?;
+        let staged_entry = staged.iter().rev().find_map(|stage| match stage {
+            Stage::Write { relative: at, text, expected } if *at == target => Some((text.clone(), *expected)),
+            _ => None,
+        });
+        let (relative, current, original_expected) = match staged_entry {
+            Some((text, expected)) => (target, text, expected),
+            None => {
+                let (relative, disk, expected) = workspace.edit_source(&item.path)?;
+                (relative, disk, Some(expected))
+            }
+        };
         let count = item.count.unwrap_or(1);
         let next = replace_exact(&current, &item.old, &item.new, count).map_err(|error| {
             Error::Tool(format!(
@@ -237,13 +252,13 @@ pub(super) fn apply_batch(workspace: &mut Workspace, args: &EditBatchArgs) -> Re
             ))
         })?;
         staged.retain(|stage| !matches!(stage, Stage::Write { relative: at, .. } if *at == relative));
-        staged.push(Stage::Write { relative, text: next, expected: Some(original_expected) });
-        if !touched.iter().any(|seen| seen == &item.path) {
-            touched.push(item.path.clone());
+        staged.push(Stage::Write { relative, text: next, expected: original_expected });
+        if !touched.iter().any(|(seen, _)| seen == &item.path) {
+            touched.push((item.path.clone(), 'M'));
         }
     }
     commit_staged(workspace, &staged)?;
-    let report = touched.iter().map(|path| format!("M {path}")).collect::<Vec<_>>().join("\n");
+    let report = touched.iter().map(|(path, kind)| format!("{kind} {path}")).collect::<Vec<_>>().join("\n");
     Ok(format!("Applied {} edit(s) across {} file(s):\n{report}", args.edits.len(), touched.len()))
 }
 
