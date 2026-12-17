@@ -54,21 +54,17 @@ pub(super) fn definitions() -> Vec<Value> {
         (
             "exec",
             "Run a shell command in the working directory.\n\
-             Explore with ordinary shell tools — rg, rg --files, ls, cat, jq, pipelines — there is \
-             no separate search or listing tool. If a program is missing, use the next best one \
-             without comment: rg is absent from many containers, grep is not. Output is bounded and \
-             the cut is marked — read the rest rather than reasoning from the part you were handed, \
-             and add no separators like echo ====, which are noise in the user's terminal.\n\
-             Edit files with edit_batch or apply_patch: cat >, a heredoc or a throwaway script \
-             bypasses the checks that make an edit safe. A formatter or codemod rewriting in bulk \
-             is fine, and so is appending to a log or notes file with >> in the command that \
-             produced the line. To undo your own work, patch it back — never git reset --hard or \
-             git checkout --, which throw away everyone else's too. Backticks and $() still \
-             execute, so prefer explicit paths you have checked over globs and substitutions, and \
-             never aim a recursive or destructive command at a home, root or workspace directory.\n\
-             Every command is a run with a log. One still going when the wait ends keeps running \
-             and you are told when it ends, so never sleep or block for minutes. Its stdin is empty: \
-             give a command that would ask a question its answer on the command line or through a pipe",
+             Explore with shell tools (rg, rg --files, ls, cat, jq, pipelines; fall back silently \
+             if a binary is absent, e.g. grep for rg). Batch independent read/search calls in \
+             parallel. Output is bounded and truncation is marked — read the named log rather than \
+             guessing, and omit decorative separators like echo ====.\n\
+             Edit files with edit_batch or apply_patch, not cat >, heredocs, sed -i or throwaway \
+             scripts (bulk formatters/codemods and >> log appends are fine). Undo your own edits by \
+             patching back — never git reset --hard or git checkout --. Prefer explicit checked \
+             paths over globs or $()/backticks, and never target recursive/destructive commands at \
+             home, root or workspace directories.\n\
+             Long commands keep running in the background after the wait and notify you on finish \
+             (never sleep to wait). Stdin is empty: pass answers via flags or pipes.",
             r#"{"type":"object","properties":{"command":{"type":"string"},"yield_ms":{"type":"integer","minimum":0,"description":"How long to wait before returning. 0 returns as soon as the run starts: use it for work longer than a couple of minutes (a build, a test suite, a training job) or a server. Omitted waits the default"},"max_output_bytes":{"type":"integer","minimum":1,"description":"Cap on the output this call returns, at most 48 KiB. Longer output keeps its beginning and its end and names the log holding the rest"}},"required":["command"]}"#,
         ),
     ];

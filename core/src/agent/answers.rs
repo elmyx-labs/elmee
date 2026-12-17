@@ -54,7 +54,7 @@ pub(super) fn definitions(interactive: bool, compactable: bool) -> Vec<serde_jso
             "type": "function",
             "function": {
                 "name": COMPACT_CONTEXT,
-                "description": "Replace older conversation history with your own concise handoff summary before the context window fills, avoiding a separate summarization call. User prompts and changed files are carried automatically.",
+                "description": "Replace older conversation history with your own concise handoff summary before the context window fills, avoiding a separate summarization call. Call it at a clean milestone once [context: ...] appears rather than waiting for emergency compaction. User prompts and changed files are carried automatically.",
                 "parameters": {
                     "type": "object",
                     "properties": {
