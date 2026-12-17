@@ -51,10 +51,16 @@ fn load_machine(json: &str) -> Result<Registry> {
     let mut default_model = None;
     let mut windows = BTreeMap::new();
     let mut file: ModelsFile = serde_json::from_str(json)?;
-    let aliases = std::mem::take(&mut file.aliases)
-        .into_iter()
-        .map(|(name, models)| (name, models.into_vec()))
-        .collect();
+    let mut aliases = BTreeMap::new();
+    let mut alias_notes = BTreeMap::new();
+    for (name, roster) in std::mem::take(&mut file.aliases) {
+        let (models, notes) = roster.into_parts();
+        aliases.insert(name.clone(), models);
+        if let Some(notes) = notes {
+            alias_notes.insert(name, notes);
+        }
+    }
+    let fallbacks = std::mem::take(&mut file.fallbacks);
     apply_machine_file(
         file,
         Path::new("~/.elmee/models.json"),
@@ -62,7 +68,23 @@ fn load_machine(json: &str) -> Result<Registry> {
         &mut default_model,
         &mut windows,
     )?;
-    Ok(Registry { entries, default_model, windows, aliases })
+    Ok(Registry { entries, default_model, windows, aliases, alias_notes, fallbacks })
+}
+
+#[test]
+fn model_aliases_carry_capability_notes_and_fallbacks_parse() {
+    let registry = load_machine(
+        r#"{
+            "fallbacks": ["ollama/qwen3-coder"],
+            "modelAliases": {
+                "review": { "model": "codex/gpt-5.6-terra", "notes": "pedantic bug-hunting review" }
+            }
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(registry.fallbacks, ["ollama/qwen3-coder"]);
+    let roster = registry.model_aliases().roster().unwrap();
+    assert!(roster.contains("pedantic bug-hunting review"), "{roster}");
 }
 
 /// Delegating to another model is a choice about spending, so every way of

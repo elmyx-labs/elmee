@@ -273,6 +273,33 @@ pub fn peek(cwd: &Path, id: &str, limit: u64) -> String {
     read_span(&log_path(cwd, id), limit).map_or_else(|_| String::new(), |(text, _)| text)
 }
 
+/// A single minified JSON/JS/base64 line can otherwise wipe out neighboring
+/// matches under the output ceiling; window individual giant lines first.
+const MAX_LINE_BYTES: usize = 2_000;
+const LINE_WINDOW_BYTES: usize = 600;
+
+fn window_long_lines(text: String) -> String {
+    if !text.lines().any(|line| line.len() > MAX_LINE_BYTES) {
+        return text;
+    }
+    let trailing_newline = text.ends_with('\n');
+    let mut out = text
+        .lines()
+        .map(|line| {
+            if line.len() > MAX_LINE_BYTES {
+                elmee_core::text::middle(line, LINE_WINDOW_BYTES)
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if trailing_newline {
+        out.push('\n');
+    }
+    out
+}
+
 /// The log in about `limit` bytes, and whether it was cut. Over the limit it
 /// keeps both ends: a command says what it is doing first and how it went last
 /// — a page its address, a build its failure — so neither end alone is the
@@ -288,14 +315,14 @@ fn read_span(path: &Path, limit: u64) -> std::io::Result<(String, bool)> {
         Ok(String::from_utf8_lossy(&buffer).into_owned())
     };
     if length <= limit {
-        return Ok((read(0, limit)?, false));
+        return Ok((window_long_lines(read(0, limit)?), false));
     }
     let half = limit / 2;
     let text = format!(
         "{}\n[… {} bytes left out here …]\n{}\n[the run's log, to search or read for the rest: {}]",
-        read(0, half)?,
+        window_long_lines(read(0, half)?),
         length - 2 * half,
-        read(length - half, half)?,
+        window_long_lines(read(length - half, half)?),
         path.display()
     );
     Ok((text, true))

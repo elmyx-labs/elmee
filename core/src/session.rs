@@ -75,7 +75,15 @@ fn shown(entry: &Entry, elided: u64) -> Message {
         && let Some(content) = &mut message.content
         && content.len() > 2 * ELIDED_CHARS
     {
-        *content = crate::text::middle(content, ELIDED_CHARS);
+        // Keep failing outputs slightly longer and anchored to the tail so
+        // the model remembers why a command failed without re-running it.
+        let failed = content.starts_with("Error:")
+            || crate::text::exit_status(content).is_some_and(|status| status != 0);
+        *content = if failed {
+            crate::text::bound(content.clone(), 2 * ELIDED_CHARS, false)
+        } else {
+            crate::text::middle(content, ELIDED_CHARS)
+        };
     }
     if !message.images.is_empty() {
         let note = format!("\n[{} picture(s) shown earlier are no longer attached]", message.images.len());
@@ -256,6 +264,48 @@ impl Session {
             tail -= 1;
         }
         Ok(tail)
+    }
+
+    /// Bound a requested entry count so it never cuts between an assistant
+    /// tool call and its tool result, and stops at any system entry.
+    pub fn tail_for_count(&self, max_entries: usize) -> Result<usize> {
+        let path = self.branch()?;
+        let mut tail = 0;
+        for entry in path.iter().rev() {
+            if tail >= max_entries || matches!(entry.message.role, Role::System) {
+                break;
+            }
+            tail += 1;
+        }
+        while tail > 0 && matches!(path[path.len() - tail].message.role, Role::Tool) {
+            tail -= 1;
+        }
+        Ok(tail)
+    }
+
+    /// Evict oldest image payloads from the active context once live images
+    /// exceed `high_water`, keeping at most `keep` newest images attached.
+    pub fn trim_images(&mut self, high_water: usize, keep: usize) -> usize {
+        let total: usize = self.messages.iter().map(|message| message.images.len()).sum();
+        if total <= high_water {
+            return 0;
+        }
+        let mut to_drop = total.saturating_sub(keep);
+        let mut dropped = 0;
+        for message in &mut self.messages {
+            if to_drop == 0 {
+                break;
+            }
+            if !message.images.is_empty() {
+                let count = message.images.len();
+                message.images.clear();
+                let note = format!("\n[{count} picture(s) shown earlier are no longer attached]");
+                message.content.get_or_insert_default().push_str(&note);
+                dropped += count;
+                to_drop = to_drop.saturating_sub(count);
+            }
+        }
+        dropped
     }
 
     /// Show the tool output older than the newest `keep_chars` shortened, and

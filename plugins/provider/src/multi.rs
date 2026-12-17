@@ -21,11 +21,15 @@ enum Adapter {
 impl Adapter {
     fn for_entry(entry: &ProviderEntry, context: std::rc::Rc<crate::SessionContext>) -> Self {
         match entry.api {
-            Api::OpenAiCompletions => Adapter::OpenAi(OpenAiCompatible::new(
-                entry.base_url.clone(),
-                entry.api_key.clone(),
-                String::new(),
-            )),
+            Api::OpenAiCompletions => Adapter::OpenAi(
+                OpenAiCompatible::new(entry.base_url.clone(), entry.api_key.clone(), String::new())
+                    .with_context(context)
+                    .with_ollama(
+                        entry.base_url.contains(":11434/")
+                            || entry.base_url.ends_with(":11434")
+                            || (entry.name == "ollama" && std::env::var_os("ELMEE_BASE_URL").is_none()),
+                    ),
+            ),
             Api::OpenAiResponses => Adapter::Responses(
                 Responses::new(
                     entry.base_url.clone(),
@@ -97,6 +101,9 @@ pub struct MultiProvider {
     /// `provider/model` of the active adapter, the key windows are looked up by.
     spec: String,
     reasoning_effort: Option<ReasoningEffort>,
+    /// Ordered fallback `provider/model` specs tried when the active model is
+    /// rate-limited, quota-exhausted, or failing with 5xx.
+    fallbacks: Vec<String>,
 }
 
 impl MultiProvider {
@@ -115,6 +122,7 @@ impl MultiProvider {
             served: RefCell::default(),
             spec,
             reasoning_effort: None,
+            fallbacks: Vec::new(),
         }
     }
 
@@ -143,6 +151,11 @@ impl MultiProvider {
 
     pub fn with_windows(mut self, windows: BTreeMap<String, usize>) -> Self {
         self.windows = windows;
+        self
+    }
+
+    pub fn with_fallbacks(mut self, fallbacks: Vec<String>) -> Self {
+        self.fallbacks = fallbacks;
         self
     }
 
@@ -279,7 +292,15 @@ impl Provider for MultiProvider {
                 Err(error) if attempt + 1 < ATTEMPTS && retryable(&error) => {
                     tokio::time::sleep(backoff(&error, attempt)).await;
                 }
-                Err(error) => return Err(self.explain_refusal(error)),
+                Err(error) => {
+                    if !emitted && fallback_worthy(&error) && !self.fallbacks.is_empty() {
+                        park_cooldown(&self.spec);
+                        if let Some(turn) = self.try_fallbacks(messages, tools, on_text, &error).await? {
+                            return Ok(turn);
+                        }
+                    }
+                    return Err(self.explain_refusal(error));
+                }
             }
         }
         unreachable!("the retry loop always returns")
@@ -395,6 +416,50 @@ fn backoff(error: &Error, attempt: usize) -> std::time::Duration {
 /// Worth trying again: the connection failed, or the server said it was busy
 /// rather than that the request was wrong.
 impl MultiProvider {
+    /// Try configured fallback specs after a quota/rate-limit/server failure,
+    /// sanitizing vendor-specific `thinking` blocks when crossing providers.
+    async fn try_fallbacks(
+        &self,
+        messages: &[Message],
+        tools: &[serde_json::Value],
+        on_text: &mut (dyn for<'chunk> FnMut(Chunk<'chunk>) + Send),
+        cause: &Error,
+    ) -> Result<Option<AssistantTurn>> {
+        let sanitized: Vec<Message> = messages
+            .iter()
+            .map(|message| {
+                let mut clean = message.clone();
+                clean.thinking.clear();
+                clean
+            })
+            .collect();
+        for candidate in &self.fallbacks {
+            let (index, model) = resolve(&self.entries, candidate);
+            let target_spec = spec(&self.entries[index].name, &model);
+            if target_spec == self.spec || is_cooled_down(&target_spec) {
+                continue;
+            }
+            elmee_core::diagnostic!(
+                "elmee: {} unavailable ({cause}); falling back to {target_spec}",
+                self.spec
+            );
+            let mut adapter = Adapter::for_entry(&self.entries[index], self.context.clone());
+            adapter.set_model(model);
+            adapter.set_reasoning_effort(self.reasoning_effort);
+            let payload = if index == self.active { messages } else { &sanitized };
+            let result = match &adapter {
+                Adapter::OpenAi(adapter) => adapter.complete(payload, tools, on_text).await,
+                Adapter::Responses(adapter) => adapter.complete(payload, tools, on_text).await,
+            };
+            match result {
+                Ok(turn) => return Ok(Some(turn)),
+                Err(error) if fallback_worthy(&error) => park_cooldown(&target_spec),
+                Err(_) => {}
+            }
+        }
+        Ok(None)
+    }
+
     /// Say what to do about a provider that refuses the model.
     ///
     /// A subscription endpoint serves what it chooses to the client that is
@@ -438,6 +503,36 @@ fn retryable(error: &Error) -> bool {
         Error::Refused { status, .. } => matches!(status, 500 | 502 | 503 | 504),
         Error::Exhausted { .. } => true,
         _ => false,
+    }
+}
+
+/// Errors worth failing over to another configured model for: rate limits,
+/// exhausted quota, 5xx outages, or transient transport errors.
+fn fallback_worthy(error: &Error) -> bool {
+    retryable(error) || matches!(error, Error::Refused { status: 429, .. })
+}
+
+const FALLBACK_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(120);
+
+fn cooldowns() -> &'static std::sync::Mutex<BTreeMap<String, std::time::Instant>> {
+    static TABLE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, std::time::Instant>>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(Default::default)
+}
+
+fn park_cooldown(spec: &str) {
+    cooldowns().lock().unwrap().insert(spec.to_owned(), std::time::Instant::now() + FALLBACK_COOLDOWN);
+}
+
+fn is_cooled_down(spec: &str) -> bool {
+    let mut table = cooldowns().lock().unwrap();
+    match table.get(spec).copied() {
+        Some(until) if until > std::time::Instant::now() => true,
+        Some(_) => {
+            table.remove(spec);
+            false
+        }
+        None => false,
     }
 }
 

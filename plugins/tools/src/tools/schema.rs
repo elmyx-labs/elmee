@@ -43,6 +43,14 @@ pub(super) fn definitions() -> Vec<Value> {
             r#"{"type":"object","properties":{"patch":{"type":"string"},"check":{"type":"string","description":"A shell command to run once the patch has applied — the test or build that shows it worked. Its output comes back with the result, so the edit and its check are one call"}},"required":["patch"]}"#,
         ),
         (
+            "edit_batch",
+            "Apply exact old->new text replacements across one or more existing files in a single \
+             atomic call. The whole batch applies or nothing does. Default count is 1 (must match \
+             uniquely); set count: 0 to replace every occurrence in that file. Prefer apply_patch \
+             for adding, moving or deleting files.",
+            r#"{"type":"object","properties":{"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"count":{"type":"integer","minimum":0,"description":"Expected matches to replace (default 1; 0 replaces all)"}},"required":["path","old","new"]}},"check":{"type":"string","description":"A shell command to run once the batch has applied"}},"required":["edits"]}"#,
+        ),
+        (
             "exec",
             "Run a shell command in the working directory.\n\
              Explore with ordinary shell tools — rg, rg --files, ls, cat, jq, pipelines — there is \
@@ -50,12 +58,12 @@ pub(super) fn definitions() -> Vec<Value> {
              without comment: rg is absent from many containers, grep is not. Output is bounded and \
              the cut is marked — read the rest rather than reasoning from the part you were handed, \
              and add no separators like echo ====, which are noise in the user's terminal.\n\
-             Edit files with apply_patch: cat >, a heredoc or a throwaway script bypasses the checks \
-             that make an edit safe. A formatter or codemod rewriting in bulk is fine, and so is \
-             appending to a log or notes file with >> in the command that produced the line. \
-             Backticks and $() still execute, so prefer explicit paths you have checked over globs \
-             and substitutions, and never aim a recursive or destructive command at a \
-             home, root or workspace directory.\n\
+             Edit files with apply_patch or edit_batch: cat >, a heredoc or a throwaway script \
+             bypasses the checks that make an edit safe. A formatter or codemod rewriting in bulk \
+             is fine, and so is appending to a log or notes file with >> in the command that \
+             produced the line. Backticks and $() still execute, so prefer explicit paths you have \
+             checked over globs and substitutions, and never aim a recursive or destructive command \
+             at a home, root or workspace directory.\n\
              Every command is a run with a log. One still going when the wait ends keeps running \
              and you are told when it ends, so never sleep or block for minutes. Its stdin is empty: \
              give a command that would ask a question its answer on the command line or through a pipe",
@@ -89,5 +97,7 @@ macro_rules! args {
 args! {
     ImageArgs { path: String }
     PatchArgs { patch: String, check: Option<String> }
+    EditItem { path: String, old: String, new: String, count: Option<usize> }
+    EditBatchArgs { edits: Vec<EditItem>, check: Option<String> }
     ExecArgs { command: String, yield_ms: Option<u64>, max_output_bytes: Option<u64> }
 }

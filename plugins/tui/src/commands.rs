@@ -264,8 +264,18 @@ pub(super) fn usage_report(app: &App) -> String {
         ),
         (None, None) => "not stated by the endpoint".to_owned(),
     };
+    let cached = if app.cached_input_tokens > 0 && app.tokens.0 > 0 {
+        format!(" ({}% cached)", (app.cached_input_tokens * 100) / app.tokens.0)
+    } else {
+        String::new()
+    };
+    let quota = match &app.rate_limit {
+        Some((remaining, Some(reset))) => format!("\nquota   {remaining} remaining · resets {reset}"),
+        Some((remaining, None)) => format!("\nquota   {remaining} remaining"),
+        None => String::new(),
+    };
     format!(
-        "tokens  {} in · {} out\ncontext {} chars{room}\nwindow  {window}",
+        "tokens  {} in{cached} · {} out\ncontext {} chars{room}\nwindow  {window}{quota}",
         thousands(app.tokens.0),
         thousands(app.tokens.1),
         thousands(app.context_chars as u64),

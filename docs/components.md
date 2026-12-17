@@ -30,14 +30,19 @@ mesh and the `elmee notify` subcommand (`src/notify.rs`) are the feature
 default. `--no-default-features` builds the embeddable agent alone: ACP and
 one-shot runs, one agent per session. CI lints that configuration too.
 
-### PDF skill
+### Bundled project skills
 
-`.agents/skills/pdf/SKILL.md` teaches PDF inspection, text extraction, search
-and rendering through system tools (Poppler), with optional Python and OCR
-utilities. It is discovered through the ordinary project skill mechanism,
-not linked into the agent or served over a dedicated MCP protocol. Install
-it in a user skill directory to use it outside this checkout; see the
-[user guide](usage.md#pdf-documents).
+`.agents/skills/` ships three zero-dependency skills discovered through the
+ordinary project skill mechanism (not compiled into the binary):
+
+- `.agents/skills/pdf/SKILL.md` — PDF inspection, text extraction, search and
+  rendering through Poppler and optional Python/OCR utilities (see
+  [usage.md](usage.md#pdf-documents));
+- `.agents/skills/review/SKILL.md` — adversarial cross-model or fresh-context
+  code review against the real diff, files and test output;
+- `.agents/skills/navigate/SKILL.md` — structural code navigation (definitions,
+  file outlines, callers) via `rg`/`ctags` without dumping whole files into
+  context.
 
 ## Model and knowledge adapters
 
@@ -47,12 +52,16 @@ it in a user skill directory to use it outside this checkout; see the
 
 Translates neutral core messages and streaming turns for:
 
-- OpenAI-compatible Chat Completions;
+- OpenAI-compatible Chat Completions (with native Ollama `/api/chat`
+  `"truncate": false` transport and 404 fallback, OpenRouter `anthropic/*`
+  cache breakpoints, `reasoning_content` echo and sticky compatibility fallbacks);
 - OpenAI Responses, including Codex subscription authentication.
 
 It also owns model registry files, built-in provider presets (`ollama`,
-`lmstudio`, `codex`) with partial override or `null` removal, aliases, endpoint
-declarations, context window metadata, credentials, refresh serialization,
+`lmstudio`, `codex`) with partial override or `null` removal, aliases with
+capability notes, cross-provider quota/5xx fallback chains with cooldowns,
+endpoint declarations, context window metadata, passive rate-limit header
+capture, model-substitution warnings, credentials, refresh serialization,
 retry boundaries (including retrying broken streams when only reasoning has been
 emitted) and protocol terminal-event validation. Endpoint catalogues are asked
 concurrently, each bounded to three seconds, so a silent endpoint costs only its
@@ -94,14 +103,19 @@ keeping.
 **Roles:** handler, middleware and workspace service.
 
 `ToolSet` exposes the stock local coding namespace: `view_image` for
-PNG/JPEG/GIF/WebP content (up to 5 MiB, loaded by signature), one
-grammar-constrained `apply_patch` for every change to a file, and `exec` over
-durable background runs, together with `ChangedFiles` compaction middleware so
-the list of patched files survives summaries verbatim. Reading, listing and searching are commands rather
+PNG/JPEG/GIF/WebP content (up to 5 MiB, loaded by signature),
+grammar-constrained `apply_patch` for adding, updating, moving and deleting
+files, atomic `edit_batch` for multi-file exact `old -> new` replacements
+(including `count: 0` replace-all and tiered CRLF / line-number miss
+diagnostics), and `exec` over durable background runs (with long-line windowing
+and exit-code masking notes for `| tail`/`|| true`/`; true`), together with
+`ChangedFiles` compaction middleware so the list of edited files survives
+summaries verbatim. Reading, listing and searching are commands rather
 than typed tools, because a schema over `cat` or `rg` is strictly less than the
-program the model already knows. `apply_patch` takes an optional `check`, a
-command run once the patch has applied and answered in the same result, so an
-edit and the test that shows it worked are one model request instead of two.
+program the model already knows. Both `apply_patch` and `edit_batch` take an
+optional `check`, a command run once the edit has applied and answered in the
+same result, so an edit and the test that shows it worked are one model request
+instead of two.
 
 A command still going when its wait ends keeps running as a run: it has an id,
 a log and an exit file, the agent is told when it ends, and the runs a client's
@@ -177,7 +191,10 @@ plugin never learns what is on the other end. A project's declarations are read 
 user's and cannot shadow a server name the user has already given.
 
 Servers are connected once, when the agent is composed; a server that cannot
-start degrades to a warning in the report rather than failing the session.
+start degrades to a warning in the report rather than failing the session. When
+connected servers expose more than twelve tools, the plugin automatically folds
+them behind two prefix-preserving gateway tools (`mcp_describe` and `mcp_call`)
+so large MCP tool catalogs do not bloat or destabilize the cached prompt prefix.
 
 ## Persistence and observation
 
@@ -219,7 +236,8 @@ or history.
 
 The host driver hands the kernel a snapshot as work owed with each prompt;
 the kernel begins it before the turn's first tool, and a turn that calls none
-never starts `git`.
+never starts `git`. Old snapshot index copies beyond the newest fifty per
+workspace are pruned opportunistically with `git gc --auto`.
 
 ### `plugins/paths`
 

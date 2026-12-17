@@ -91,6 +91,7 @@ pub use files::*;
 #[derive(Clone, Default, Debug)]
 pub struct ModelAliases {
     aliases: BTreeMap<String, Vec<String>>,
+    notes: BTreeMap<String, String>,
     /// What a spec may name, so an unknown one is refused before a child is
     /// started rather than after its first request fails.
     providers: Vec<String>,
@@ -152,8 +153,14 @@ impl ModelAliases {
         if self.aliases.is_empty() {
             return None;
         }
-        let named: Vec<String> =
-            self.aliases.iter().map(|(name, models)| format!("{name} ({})", models.join(", "))).collect();
+        let named: Vec<String> = self
+            .aliases
+            .iter()
+            .map(|(name, models)| match self.notes.get(name) {
+                Some(notes) => format!("{name} ({}: {notes})", models.join(", ")),
+                None => format!("{name} ({})", models.join(", ")),
+            })
+            .collect();
         Some(format!(
             "Declared model aliases: {}. An alias naming several models is a set — spawn one agent \
              per member to have them answer separately.",
@@ -170,6 +177,8 @@ pub struct Registry {
     /// Declared context windows, keyed by `provider/model`.
     windows: BTreeMap<String, usize>,
     aliases: BTreeMap<String, Vec<String>>,
+    alias_notes: BTreeMap<String, String>,
+    fallbacks: Vec<String>,
 }
 
 impl Registry {
@@ -198,6 +207,7 @@ impl Registry {
     pub fn model_aliases(&self) -> ModelAliases {
         ModelAliases {
             aliases: self.aliases.clone(),
+            notes: self.alias_notes.clone(),
             providers: self.entries.iter().map(|entry| entry.name.clone()).collect(),
             declared: self.entries.iter().flat_map(|entry| entry.declared.clone()).collect(),
         }
@@ -278,7 +288,9 @@ pub fn select_loaded(registry: Registry, selected: Option<String>) -> Result<Sel
     let (active, model) = resolve(&registry.entries, &selected);
     let spec = crate::spec(&registry.entries[active].name, &model);
     let local = registry.entries[active].base_url.starts_with("http://");
-    let provider = crate::MultiProvider::new(registry.entries, active, model).with_windows(registry.windows);
+    let provider = crate::MultiProvider::new(registry.entries, active, model)
+        .with_windows(registry.windows)
+        .with_fallbacks(registry.fallbacks);
     Ok(Selection { provider, spec, local, aliases })
 }
 

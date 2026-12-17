@@ -1,8 +1,10 @@
-//! Exact, ordered text replacement for `apply_patch`.
+//! Exact text replacement for `apply_patch` and `edit_batch`.
 //!
-//! Position is expressed by the patch itself: an optional `@@` line and the
-//! hunks before this one. There are deliberately no whitespace, punctuation,
-//! language, or similarity guesses here.
+//! Position is expressed by the edit itself: an optional `@@` line and the
+//! hunks before this one for `apply_patch`, or an exact substring match for
+//! `edit_batch`. There are deliberately no fuzzy rewrites — when an edit
+//! misses, diagnostics say *why* (CRLF, pasted line numbers, or nearby lines)
+//! so the retry lands on the first try.
 
 /// Replace the first exact occurrence at or after `from` and return the byte
 /// immediately after the replacement. That byte is where the next hunk starts
@@ -33,7 +35,7 @@ pub(super) fn edit(
     let Some(&index) = matches.first() else {
         return Err(format!(
             "expected text was not found after the preceding hunk; it must match exactly{}",
-            window(content, &source, from, &expected)
+            diagnose_miss(content, &source, from, old, &expected)
         ));
     };
     if require_unique && matches.len() > 1 {
@@ -58,6 +60,33 @@ pub(super) fn edit(
     result.push_str(&replacement);
     result.push_str(&content[end..]);
     Ok((result, start + replacement.len()))
+}
+
+/// Replace exact substring occurrences in `content`. `count == 0` replaces
+/// every match; otherwise the file must contain exactly `count` matches so a
+/// partial match never quietly edits the wrong occurrence.
+pub(super) fn replace_exact(content: &str, old: &str, new: &str, count: usize) -> Result<String, String> {
+    if old.is_empty() {
+        return Err("old text must not be empty".into());
+    }
+    let found = content.match_indices(old).count();
+    if found == 0 {
+        let source = line_spans(content);
+        let expected: Vec<&str> = old.split('\n').collect();
+        return Err(format!(
+            "old text was not found; it must match exactly{}",
+            diagnose_miss(content, &source, 0, old, &expected)
+        ));
+    }
+    if count == 1 && found > 1 {
+        return Err(format!(
+            "old text occurs {found} times; include more surrounding context or set count: 0 to replace all"
+        ));
+    }
+    if count > 1 && found != count {
+        return Err(format!("old text occurs {found} times, expected {count}"));
+    }
+    Ok(content.replace(old, new))
 }
 
 /// Find one exact complete line and return the byte after its line ending.
@@ -93,6 +122,62 @@ fn line_spans(content: &str) -> Vec<Line> {
         lines.push(Line { start, body_end: content.len(), end: content.len() });
     }
     lines
+}
+
+/// Tiered miss diagnostics so a failed edit tells the model *why* it missed
+/// instead of forcing a blind retry:
+/// 0. Line-ending mismatch (CRLF vs LF).
+/// 1. Accidentally pasted line-number prefixes (`  42 | ` or `42\t`).
+/// 2. Nearest trimmed-line window in the file (or tail when nothing matches).
+fn diagnose_miss(content: &str, lines: &[Line], from: usize, old: &str, expected: &[&str]) -> String {
+    let mut hints = Vec::new();
+    let old_crlf = old.contains("\r\n");
+    let content_crlf = content.contains("\r\n");
+    if old_crlf != content_crlf && content.replace("\r\n", "\n").contains(&old.replace("\r\n", "\n")) {
+        hints.push(if content_crlf {
+            "line-ending mismatch: the file uses CRLF (\\r\\n) while old used LF (\\n)"
+        } else {
+            "line-ending mismatch: the file uses LF (\\n) while old used CRLF (\\r\\n)"
+        });
+    }
+    if let Some(stripped) = strip_line_numbers(expected) {
+        let stripped_refs: Vec<&str> = stripped.iter().map(String::as_str).collect();
+        if lines.iter().any(|line| {
+            let body = &content[line.start..line.body_end];
+            !body.trim().is_empty() && stripped_refs.iter().any(|wanted| wanted.trim() == body.trim())
+        }) {
+            hints.push(
+                "old text appears to include pasted line-number prefixes (strip leading 'N | ' or 'N\\t')",
+            );
+        }
+    }
+    let note = if hints.is_empty() { String::new() } else { format!(" ({})", hints.join("; ")) };
+    format!("{note}{}", window(content, lines, from, expected))
+}
+
+/// Strip leading `123 | ` or `123\t` prefixes if at least one non-empty line
+/// carries one, returning `None` when none does.
+fn strip_line_numbers(expected: &[&str]) -> Option<Vec<String>> {
+    let mut saw_prefix = false;
+    let mut out = Vec::with_capacity(expected.len());
+    for line in expected {
+        let trimmed = line.trim_start();
+        let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 {
+            let rest = &trimmed[digits..];
+            if let Some(body) = rest
+                .strip_prefix('\t')
+                .or_else(|| rest.strip_prefix(" | "))
+                .or_else(|| rest.strip_prefix("| "))
+            {
+                saw_prefix = true;
+                out.push(body.to_owned());
+                continue;
+            }
+        }
+        out.push((*line).to_owned());
+    }
+    saw_prefix.then_some(out)
 }
 
 /// What the file holds where the hunk was expected, so the retry can anchor:

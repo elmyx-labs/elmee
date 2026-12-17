@@ -709,3 +709,44 @@ async fn a_window_the_provider_learns_mid_session_resizes_the_room_before_the_ne
     assert_eq!(agent.compact_chars, crate::compact_chars_for(200_000));
     assert_eq!(*requests.lock().unwrap(), 2, "nothing was summarized to fit a window that is not there");
 }
+
+#[tokio::test]
+async fn compact_context_tool_folds_history_without_an_extra_model_call() {
+    let cwd = scratch("compact-tool");
+    let fold = ToolCall::new(
+        "c-1",
+        "compact_context",
+        serde_json::json!({ "summary": "## Done\nFinished setup.", "keep_last": 1 }).to_string(),
+    );
+    let mut plugins = stub_plugins(&cwd);
+    plugins
+        .install(ModelPlugin(MockProvider(Mutex::new(
+            [AssistantTurn::text("first reply"), calling(vec![fold]), AssistantTurn::text("continued")]
+                .into(),
+        ))))
+        .unwrap();
+    plugins.install(Session::memory()).unwrap();
+    let mut agent = Agent::new(plugins, 8, 40_000, "test system prompt".into()).unwrap();
+    agent.run("original requirement".into(), &mut |_| {}).await.unwrap();
+    let answer = agent.run("fold now".into(), &mut |_| {}).await.unwrap();
+    assert_eq!(answer, "continued");
+    let text = transcript(&agent);
+    assert!(text.contains("## Done\nFinished setup."), "{text}");
+    assert!(text.contains("original requirement"), "user prompts are carried verbatim: {text}");
+    fs::remove_dir_all(cwd).unwrap();
+}
+
+#[test]
+fn image_floor_evicts_oldest_pictures_past_high_water() {
+    let mut session = Session::memory();
+    for i in 0..5 {
+        let mut msg = Message::user(format!("shot {i}"));
+        msg.images.push(crate::message::Image { media_type: "image/png".into(), data: "AA==".into() });
+        session.push(msg).unwrap();
+    }
+    let dropped = session.trim_images(4, 2);
+    assert_eq!(dropped, 3);
+    let remaining: usize = session.messages().iter().map(|m| m.images.len()).sum();
+    assert_eq!(remaining, 2);
+    assert!(session.messages()[0].content.as_deref().unwrap().contains("no longer attached"));
+}

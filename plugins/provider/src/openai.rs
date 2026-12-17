@@ -1,11 +1,13 @@
+use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::sync::Mutex;
 
 use reqwest::Client;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::{Error, Result};
-use elmee_core::message::{FunctionCall, Message, ToolCall};
+use elmee_core::message::{FunctionCall, Message, Role, ToolCall};
 
 use super::{AssistantTurn, Chunk, Provider};
 use crate::OrHttp;
@@ -17,12 +19,70 @@ pub struct OpenAiCompatible {
     api_key: Option<String>,
     model: String,
     reasoning_effort: Option<ReasoningEffort>,
+    context: Option<std::rc::Rc<crate::SessionContext>>,
+    ollama: bool,
 }
 
 impl OpenAiCompatible {
     pub fn new(base_url: String, api_key: Option<String>, model: String) -> Self {
-        Self { client: super::http_client(), base_url, api_key, model, reasoning_effort: None }
+        Self {
+            client: super::http_client(),
+            base_url,
+            api_key,
+            model,
+            reasoning_effort: None,
+            context: None,
+            ollama: false,
+        }
     }
+
+    pub fn with_context(mut self, context: std::rc::Rc<crate::SessionContext>) -> Self {
+        self.context = Some(context);
+        self
+    }
+
+    pub(crate) fn with_ollama(mut self, ollama: bool) -> Self {
+        self.ollama = ollama;
+        self
+    }
+
+    fn compat_key(&self) -> (String, String) {
+        (self.base_url.clone(), self.model.clone())
+    }
+}
+
+/// Wire compatibility flags learned per `(base_url, model)` only after a
+/// degraded retry actually succeeds — unsettled failures never teach.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct WireCompat {
+    drop_prompt_cache_key: bool,
+    drop_reasoning_effort: bool,
+    drop_stream_options: bool,
+    drop_chat_template_kwargs: bool,
+    alternating_turns: bool,
+    no_ollama_native: bool,
+}
+
+fn wire_compat(key: &(String, String)) -> WireCompat {
+    static TABLE: std::sync::OnceLock<Mutex<HashMap<(String, String), WireCompat>>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(Default::default).lock().unwrap().get(key).copied().unwrap_or_default()
+}
+
+fn remember_wire_compat(key: (String, String), compat: WireCompat) {
+    static TABLE: std::sync::OnceLock<Mutex<HashMap<(String, String), WireCompat>>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(Default::default).lock().unwrap().insert(key, compat);
+}
+
+fn is_loopback(url: &str) -> bool {
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")).unwrap_or(url);
+    let host = rest.split('/').next().unwrap_or_default();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|s| s.split(']').next())
+        .unwrap_or_else(|| host.split(':').next().unwrap_or(host));
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
 
 #[elmee_core::async_trait(?Send)]
@@ -33,45 +93,121 @@ impl Provider for OpenAiCompatible {
         tools: &[serde_json::Value],
         on_text: &mut (dyn for<'chunk> FnMut(Chunk<'chunk>) + Send),
     ) -> Result<AssistantTurn> {
-        let wire: Vec<serde_json::Value> = messages.iter().map(wire_message).collect();
-        let mut body = json!({
-            "model": self.model,
-            "messages": wire,
-            "tools": tools,
-            "tool_choice": "auto",
-            "stream": true,
-            "stream_options": {"include_usage": true}
-        });
-        if let Some(effort) = self.reasoning_effort {
-            body["reasoning_effort"] = json!(effort.as_str());
-        }
-        let mut request = self.client.post(format!("{}/chat/completions", self.base_url)).json(&body);
+        let key = self.compat_key();
+        let mut compat = wire_compat(&key);
+        let initial = compat;
 
-        if let Some(key) = &self.api_key {
-            request = request.bearer_auth(key);
+        // Native Ollama `/api/chat` enforces `truncate: false` so an oversized
+        // prompt triggers compaction instead of silently cutting off the front.
+        if self.ollama && !compat.no_ollama_native {
+            let req = crate::ollama::Request {
+                base_url: &self.base_url,
+                api_key: self.api_key.as_deref(),
+                model: &self.model,
+                messages,
+                tools,
+                reasoning_effort: self.reasoning_effort,
+            };
+            match crate::ollama::complete(&self.client, &req, on_text).await {
+                Err(Error::Refused { status: 404, .. }) => {
+                    compat.no_ollama_native = true;
+                    remember_wire_compat(key.clone(), compat);
+                }
+                result => return result,
+            }
         }
 
-        let (response, is_stream) = super::accepted(request.send().await.or_http()?).await?;
-        if is_stream {
-            return read_stream(response, on_text).await;
-        }
+        // Up to 5 wire-compatibility repairs on 400 (role alternation or
+        // unsupported optional fields), learned only once a request succeeds.
+        for _ in 0..6 {
+            let mut wire: Vec<Value> = messages.iter().map(wire_message).collect();
+            if compat.alternating_turns {
+                wire = alternating_turns(wire);
+            }
+            if self.model.starts_with("anthropic/") {
+                apply_anthropic_cache_breakpoints(&mut wire);
+            }
+            let mut body = json!({
+                "model": self.model,
+                "messages": wire,
+                "tools": tools,
+                "tool_choice": "auto",
+                "stream": true,
+            });
+            if !compat.drop_stream_options {
+                body["stream_options"] = json!({"include_usage": true});
+            }
+            if !compat.drop_prompt_cache_key
+                && let Some(context) = &self.context
+                && !is_loopback(&self.base_url)
+            {
+                body["prompt_cache_key"] = json!(context.key());
+            }
+            if let Some(effort) = self.reasoning_effort {
+                if !compat.drop_reasoning_effort {
+                    body["reasoning_effort"] = json!(effort.as_str());
+                }
+                if effort == ReasoningEffort::None
+                    && !compat.drop_chat_template_kwargs
+                    && is_loopback(&self.base_url)
+                {
+                    body["chat_template_kwargs"] = json!({"enable_thinking": false});
+                }
+            }
+            let mut request = self.client.post(format!("{}/chat/completions", self.base_url)).json(&body);
+            if let Some(key) = &self.api_key {
+                request = request.bearer_auth(key);
+            }
 
-        let body = response.text().await.or_http()?;
-        let response: ApiResponse<ChatChoice> = serde_json::from_str(&body)?;
-        let choice = response
-            .choices
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::Provider("provider returned no choices".into()))?;
-        let mut message = choice.message;
-        if choice.finish_reason.as_deref() == Some("length") {
-            drop_truncated_calls(&mut message.tool_calls);
+            let response = match super::accepted(request.send().await.or_http()?).await {
+                Ok(accepted) => accepted,
+                Err(Error::Refused { status: status @ (400 | 422), body, retry_after }) => {
+                    if degrade_wire(&body, &mut compat) {
+                        continue;
+                    }
+                    return Err(Error::Refused { status, body, retry_after });
+                }
+                Err(error) => return Err(error),
+            };
+            if compat != initial {
+                remember_wire_compat(key, compat);
+            }
+            let (response, is_stream) = response;
+            let headers = response.headers().clone();
+            let mut turn = if is_stream {
+                read_stream(response, &self.model, on_text).await?
+            } else {
+                let body = response.text().await.or_http()?;
+                let response: ApiResponse<ChatChoice> = serde_json::from_str(&body)?;
+                crate::warn_model_substitution(&self.model, response.model.as_deref());
+                let choice = response
+                    .choices
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| Error::Provider("provider returned no choices".into()))?;
+                let mut message = choice.message.into_turn();
+                if choice.finish_reason.as_deref() == Some("length") {
+                    drop_truncated_calls(&mut message.tool_calls);
+                    if message.content.as_deref().unwrap_or_default().is_empty()
+                        && message.tool_calls.is_empty()
+                    {
+                        return Err(Error::Provider(
+                            "model exhausted its output token limit while reasoning before answering; \
+                             retry or lower reasoning effort"
+                                .into(),
+                        ));
+                    }
+                }
+                if let Some(content) = message.content.as_deref() {
+                    on_text(Chunk::Text(content));
+                }
+                (message.tokens, message.metrics) = reported(response.usage);
+                message
+            };
+            crate::attach_quota(&mut turn.metrics, &headers);
+            return Ok(turn);
         }
-        if let Some(content) = message.content.as_deref() {
-            on_text(Chunk::Text(content));
-        }
-        (message.tokens, message.metrics) = reported(response.usage);
-        Ok(message)
+        Err(Error::Provider("provider rejected request after wire compatibility retries".into()))
     }
 
     fn set_model(&mut self, model: String) {
@@ -97,10 +233,9 @@ impl Provider for OpenAiCompatible {
     }
 }
 
-/// The neutral `Message` restricted to what the Chat Completions wire accepts:
-/// role, content, tool calls and the result id. `thinking` belongs to another
-/// vendor's protocol, and `origin`/`event_id` are internal bookkeeping.
-fn wire_message(message: &Message) -> serde_json::Value {
+/// The neutral `Message` projected to OpenAI Chat Completions, preserving
+/// `reasoning_content` on assistant turns for DeepSeek / Qwen / GLM models.
+fn wire_message(message: &Message) -> Value {
     let mut value = json!({"role": message.role});
     if message.images.is_empty() {
         if let Some(content) = &message.content {
@@ -116,6 +251,16 @@ fn wire_message(message: &Message) -> serde_json::Value {
         );
         value["content"] = json!(parts);
     }
+    if matches!(message.role, Role::Assistant)
+        && let Some(thought) = message
+            .thinking
+            .iter()
+            .find(|item| item.get("type").and_then(Value::as_str) == Some("reasoning_content"))
+            .and_then(|item| item.get("text").and_then(Value::as_str))
+            .filter(|text| !text.is_empty())
+    {
+        value["reasoning_content"] = json!(thought);
+    }
     if !message.tool_calls.is_empty() {
         value["tool_calls"] = json!(message.tool_calls);
     }
@@ -125,25 +270,131 @@ fn wire_message(message: &Message) -> serde_json::Value {
     value
 }
 
+/// Place ephemeral prompt-cache breakpoints on system and rolling latest
+/// user/tool messages for Anthropic models routed through OpenRouter.
+fn apply_anthropic_cache_breakpoints(wire: &mut [Value]) {
+    let mark = |message: &mut Value| {
+        if let Some(text) = message.get("content").and_then(Value::as_str).map(str::to_owned)
+            && !text.is_empty()
+        {
+            message["content"] = json!([{
+                "type": "text",
+                "text": text,
+                "cache_control": { "type": "ephemeral" }
+            }]);
+        } else if let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut)
+            && let Some(last) = parts.last_mut()
+            && let Some(object) = last.as_object_mut()
+        {
+            object.insert("cache_control".into(), json!({ "type": "ephemeral" }));
+        }
+    };
+    if let Some(system) = wire.iter_mut().find(|message| message["role"] == "system") {
+        mark(system);
+    }
+    if let Some(rolling) = wire.iter_mut().rev().find(|message| {
+        matches!(message["role"].as_str(), Some("user" | "tool"))
+            && message.get("content").is_some_and(|c| !c.is_null() && c.as_str() != Some(""))
+    }) {
+        mark(rolling);
+    }
+}
+
+/// Satisfy strict local GGUF/Mistral chat templates that reject consecutive
+/// `user` turns or a `user` turn immediately after a `tool` result.
+fn alternating_turns(wire: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(wire.len());
+    for message in wire {
+        let role = message["role"].as_str().unwrap_or_default();
+        if role == "user"
+            && let Some(prev) = out.last_mut()
+        {
+            match prev["role"].as_str() {
+                Some("user") => {
+                    if let (Some(a), Some(b)) = (
+                        prev.get("content").and_then(Value::as_str),
+                        message.get("content").and_then(Value::as_str),
+                    ) {
+                        prev["content"] = json!(format!("{a}\n\n---\n\n{b}"));
+                        continue;
+                    }
+                    out.push(json!({ "role": "assistant", "content": " " }));
+                }
+                Some("tool") => {
+                    out.push(json!({ "role": "assistant", "content": " " }));
+                }
+                _ => {}
+            }
+        }
+        out.push(message);
+    }
+    out
+}
+
+fn degrade_wire(detail: &str, compat: &mut WireCompat) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    if !compat.drop_prompt_cache_key && lower.contains("prompt_cache_key") {
+        compat.drop_prompt_cache_key = true;
+        return true;
+    }
+    if !compat.drop_reasoning_effort && lower.contains("reasoning_effort") {
+        compat.drop_reasoning_effort = true;
+        return true;
+    }
+    if !compat.drop_stream_options && lower.contains("stream_options") {
+        compat.drop_stream_options = true;
+        return true;
+    }
+    if !compat.drop_chat_template_kwargs && lower.contains("chat_template_kwargs") {
+        compat.drop_chat_template_kwargs = true;
+        return true;
+    }
+    if !compat.alternating_turns
+        && ["alternate", "user/assistant", "roles must", "consecutive user", "conversation roles"]
+            .iter()
+            .any(|needle| lower.contains(needle))
+    {
+        compat.alternating_turns = true;
+        return true;
+    }
+    false
+}
+
 /// A call whose arguments the token cap cut mid-JSON is a call nobody meant to
 /// make; the text of the turn survives.
 fn drop_truncated_calls(calls: &mut Vec<ToolCall>) {
     calls.retain(|call| serde_json::from_str::<serde_json::Value>(&call.function.arguments).is_ok());
 }
 
-async fn read_stream<F>(response: reqwest::Response, on_text: &mut F) -> Result<AssistantTurn>
+async fn read_stream<F>(
+    response: reqwest::Response,
+    requested_model: &str,
+    on_text: &mut F,
+) -> Result<AssistantTurn>
 where
     F: FnMut(Chunk<'_>) + Send + ?Sized,
 {
     let mut content = String::new();
+    let mut thinking = String::new();
     let mut calls: Vec<ToolCallBuilder> = Vec::new();
     let mut usage = None;
     let mut finish = None;
+    let mut served_model = None;
     super::read_events(response, |line| {
-        process_sse_line(line, &mut content, &mut calls, &mut usage, &mut finish, on_text)
+        process_sse_line(
+            line,
+            &mut content,
+            &mut thinking,
+            &mut calls,
+            &mut usage,
+            &mut finish,
+            &mut served_model,
+            on_text,
+        )
     })
     .await?;
 
+    crate::warn_model_substitution(requested_model, served_model.as_deref());
     let mut tool_calls: Vec<ToolCall> = calls
         .into_iter()
         .enumerate()
@@ -156,23 +407,38 @@ where
         .collect();
     if finish.as_deref() == Some("length") {
         drop_truncated_calls(&mut tool_calls);
+        if content.is_empty() && tool_calls.is_empty() {
+            return Err(Error::Provider(
+                "model exhausted its output token limit while reasoning before answering; \
+                 retry or lower reasoning effort"
+                    .into(),
+            ));
+        }
     }
     let (tokens, metrics) = reported(usage);
+    let stored_thinking = if thinking.is_empty() {
+        Vec::new()
+    } else {
+        vec![json!({ "type": "reasoning_content", "text": thinking })]
+    };
     Ok(AssistantTurn {
         content: (!content.is_empty()).then_some(content),
         tool_calls,
-        thinking: Vec::new(),
+        thinking: stored_thinking,
         tokens,
         metrics,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_sse_line<F>(
     line: &[u8],
     content: &mut String,
+    thinking: &mut String,
     calls: &mut Vec<ToolCallBuilder>,
     usage: &mut Option<Usage>,
     finish: &mut Option<String>,
+    served_model: &mut Option<String>,
     on_text: &mut F,
 ) -> Result<ControlFlow<()>>
 where
@@ -198,6 +464,9 @@ where
         return Err(crate::stream_refusal(detail.to_owned()));
     }
     let event: ApiResponse<StreamChoice> = serde_json::from_value(value)?;
+    if served_model.is_none() && event.model.is_some() {
+        *served_model = event.model;
+    }
     if event.usage.is_some() {
         *usage = event.usage;
     }
@@ -207,6 +476,7 @@ where
         }
         if let Some(thought) = choice.delta.reasoning_content.or(choice.delta.reasoning) {
             on_text(Chunk::Reasoning(&thought));
+            thinking.push_str(&thought);
         }
         if let Some(text) = choice.delta.content {
             on_text(Chunk::Text(&text));
@@ -249,6 +519,7 @@ struct ToolCallBuilder {
 
 #[derive(Deserialize)]
 struct ApiResponse<T> {
+    model: Option<String>,
     #[serde(default = "Vec::new")]
     choices: Vec<T>,
     usage: Option<Usage>,
@@ -314,8 +585,32 @@ struct FunctionFragment {
 
 #[derive(Deserialize)]
 struct ChatChoice {
-    message: AssistantTurn,
+    message: ChatMessage,
     finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ChatMessage {
+    content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<ToolCall>,
+    reasoning_content: Option<String>,
+    reasoning: Option<String>,
+}
+
+impl ChatMessage {
+    fn into_turn(self) -> AssistantTurn {
+        let thought = self.reasoning_content.or(self.reasoning).filter(|text| !text.is_empty());
+        AssistantTurn {
+            content: self.content,
+            tool_calls: self.tool_calls,
+            thinking: thought
+                .map(|text| vec![json!({ "type": "reasoning_content", "text": text })])
+                .unwrap_or_default(),
+            tokens: (0, 0),
+            metrics: None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -465,25 +760,31 @@ mod tests {
     #[test]
     fn assembles_streamed_text_and_tool_calls() {
         let mut content = String::new();
+        let mut thinking = String::new();
         let mut calls = Vec::new();
         let mut streamed = String::new();
         let mut usage = None;
         let mut finish = None;
+        let mut served = None;
         let _ = process_sse_line(
-            br#"data: {"choices":[{"delta":{"content":"Hi ","tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"re","arguments":"{\"pa"}}]}}]}"#,
+            br#"data: {"choices":[{"delta":{"reasoning_content":"step 1","content":"Hi ","tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"re","arguments":"{\"pa"}}]}}]}"#,
             &mut content,
+            &mut thinking,
             &mut calls,
             &mut usage,
             &mut finish,
+            &mut served,
             &mut |chunk| if let Chunk::Text(text) = chunk { streamed.push_str(text) },
         )
         .unwrap();
         let _ = process_sse_line(
             br#"data: {"choices":[{"delta":{"content":"there","tool_calls":[{"index":0,"function":{"name":"ad","arguments":"th\":\"x\"}"}}]}}],"usage":{"prompt_tokens":7,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":5}}}"#,
             &mut content,
+            &mut thinking,
             &mut calls,
             &mut usage,
             &mut finish,
+            &mut served,
             &mut |chunk| if let Chunk::Text(text) = chunk { streamed.push_str(text) },
         )
         .unwrap();
@@ -496,8 +797,46 @@ mod tests {
         );
 
         assert_eq!(content, "Hi there");
+        assert_eq!(thinking, "step 1");
         assert_eq!(streamed, content);
         assert_eq!(calls[0].name, "read");
         assert_eq!(calls[0].arguments, r#"{"path":"x"}"#);
+    }
+
+    #[test]
+    fn reasoning_content_is_echoed_back_on_assistant_turns() {
+        let mut msg = Message::assistant_text("answer");
+        msg.thinking = vec![json!({ "type": "reasoning_content", "text": "chain of thought" })];
+        let wire = wire_message(&msg);
+        assert_eq!(wire["reasoning_content"], "chain of thought");
+    }
+
+    #[test]
+    fn alternating_turns_merges_consecutive_users_and_bridges_tool_to_user() {
+        let wire = alternating_turns(vec![
+            json!({ "role": "user", "content": "one" }),
+            json!({ "role": "user", "content": "two" }),
+            json!({ "role": "tool", "content": "ok", "tool_call_id": "1" }),
+            json!({ "role": "user", "content": "next" }),
+        ]);
+        assert_eq!(wire[0]["content"], "one\n\n---\n\ntwo");
+        assert_eq!(wire[1]["role"], "tool");
+        assert_eq!(wire[2]["role"], "assistant");
+        assert_eq!(wire[2]["content"], " ");
+        assert_eq!(wire[3]["role"], "user");
+    }
+
+    #[test]
+    fn anthropic_models_receive_system_and_rolling_cache_breakpoints() {
+        let mut wire = vec![
+            json!({ "role": "system", "content": "sys" }),
+            json!({ "role": "user", "content": "first" }),
+            json!({ "role": "assistant", "content": "ok" }),
+            json!({ "role": "user", "content": "second" }),
+        ];
+        apply_anthropic_cache_breakpoints(&mut wire);
+        assert_eq!(wire[0]["content"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(wire[3]["content"][0]["cache_control"]["type"], "ephemeral");
+        assert!(wire[1]["content"].is_string());
     }
 }

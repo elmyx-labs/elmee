@@ -13,46 +13,74 @@ use crate::{
 };
 
 const ASK_USER: &str = "ask_user";
+const COMPACT_CONTEXT: &str = "compact_context";
 
 /// Model-facing declarations for operations implemented by the loop itself.
 /// Keeping schema and execution together makes their kernel ownership honest.
-pub(super) fn definitions(interactive: bool) -> Vec<serde_json::Value> {
-    if !interactive {
-        return Vec::new();
+pub(super) fn definitions(interactive: bool, compactable: bool) -> Vec<serde_json::Value> {
+    let mut tools = Vec::new();
+    if interactive {
+        tools.push(serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": ASK_USER,
+                "description": "Ask the user one to four focused questions; use only when the answer materially changes the work",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"questions": {"type": "array", "minItems": 1, "maxItems": 4, "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string"},
+                            "header": {"type": "string"},
+                            "options": {"type": "array", "minItems": 2, "maxItems": 4, "items": {
+                                "type": "object",
+                                "properties": {
+                                    "label": {"type": "string"},
+                                    "description": {"type": "string"}
+                                },
+                                "required": ["label", "description"]
+                            }},
+                            "multiSelect": {"type": "boolean"}
+                        },
+                        "required": ["question", "header", "options"]
+                    }}},
+                    "required": ["questions"]
+                }
+            }
+        }));
     }
-    vec![serde_json::json!({
-        "type": "function",
-        "function": {
-            "name": ASK_USER,
-            "description": "Ask the user one to four focused questions; use only when the answer materially changes the work",
-            "parameters": {
-                "type": "object",
-                "properties": {"questions": {"type": "array", "minItems": 1, "maxItems": 4, "items": {
+    if compactable {
+        tools.push(serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": COMPACT_CONTEXT,
+                "description": "Replace older conversation history with your own concise handoff summary before the context window fills, avoiding a separate summarization call. User prompts and changed files are carried automatically.",
+                "parameters": {
                     "type": "object",
                     "properties": {
-                        "question": {"type": "string"},
-                        "header": {"type": "string"},
-                        "options": {"type": "array", "minItems": 2, "maxItems": 4, "items": {
-                            "type": "object",
-                            "properties": {
-                                "label": {"type": "string"},
-                                "description": {"type": "string"}
-                            },
-                            "required": ["label", "description"]
-                        }},
-                        "multiSelect": {"type": "boolean"}
+                        "summary": {
+                            "type": "string",
+                            "description": "Concise operational handoff: completed work on disk, decisions, exact file paths, errors, and next steps."
+                        },
+                        "keep_last": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 24,
+                            "description": "Optional number of most recent conversation entries to keep verbatim after the summary."
+                        }
                     },
-                    "required": ["question", "header", "options"]
-                }}},
-                "required": ["questions"]
+                    "required": ["summary"]
+                }
             }
-        }
-    })]
+        }));
+    }
+    tools
 }
 
 impl Agent {
     pub(super) fn answers(&self, call: &ToolCall) -> bool {
-        call.function.name == ASK_USER && self.plugins.has_tool(ASK_USER)
+        matches!(call.function.name.as_str(), ASK_USER | COMPACT_CONTEXT)
+            && self.plugins.has_tool(&call.function.name)
     }
 
     /// `Some` when this is one of the calls the loop answers itself.
@@ -61,7 +89,31 @@ impl Agent {
         call: &ToolCall,
         interactor: &mut I,
     ) -> Option<String> {
-        if self.answers(call) { Some(ask_user(call, interactor).await) } else { None }
+        if !self.answers(call) {
+            return None;
+        }
+        Some(match call.function.name.as_str() {
+            ASK_USER => ask_user(call, interactor).await,
+            COMPACT_CONTEXT => self.compact_from_tool(call).await,
+            _ => return None,
+        })
+    }
+
+    async fn compact_from_tool(&mut self, call: &ToolCall) -> String {
+        #[derive(serde::Deserialize)]
+        struct Input {
+            summary: String,
+            keep_last: Option<usize>,
+        }
+        let input = match serde_json::from_str::<Input>(&call.function.arguments) {
+            Ok(input) if !input.summary.trim().is_empty() => input,
+            Ok(_) => return "Error: compact_context requires a non-empty summary".into(),
+            Err(error) => return format!("Error: invalid compact_context input: {error}"),
+        };
+        match self.compact_authored(input.summary, input.keep_last).await {
+            Ok(report) => report,
+            Err(error) => format!("Error: compaction failed: {error}"),
+        }
     }
 }
 

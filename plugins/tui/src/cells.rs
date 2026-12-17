@@ -213,7 +213,9 @@ fn tool_lines(
         (None, _) => String::new(),
         _ if stopped => "  stopped".to_owned(),
         (_, Some(code)) if code != 0 => format!("  exit {code}"),
-        _ if failed || rows == 0 || matches!(name, "ask_user" | "apply_patch") => String::new(),
+        _ if failed || rows == 0 || matches!(name, "ask_user" | "apply_patch" | "edit_batch") => {
+            String::new()
+        }
         _ => format!("  {rows} {}", if rows == 1 { "line" } else { "lines" }),
     };
     let mut subject = subject(name, arguments, output, cwd);
@@ -229,7 +231,7 @@ fn tool_lines(
     if !failed {
         // An edit is the one result worth reading where it happened: what
         // changed is the work, and a count of lines does not say what it was.
-        if name == "apply_patch" && output.is_some() {
+        if matches!(name, "apply_patch" | "edit_batch") && output.is_some() {
             let single = body.lines().filter(|line| line.starts_with("*** ")).count() == 1;
             let diff: Vec<&str> =
                 body.lines().filter(|line| *line != "@@" && !(single && line.starts_with("*** "))).collect();
@@ -284,6 +286,7 @@ fn subject(name: &str, arguments: &str, output: Option<&str>, cwd: &Path) -> Spa
     match name {
         "view_image" => text("path").map(|path| linked(path, cwd, muted)),
         "apply_patch" => text("patch").map(|patch| patched(patch, cwd, muted)),
+        "edit_batch" => batched(&value, cwd, muted),
         "ask_user" => Some(Span::styled(answered(&value, output), muted)),
         _ => None,
     }
@@ -317,6 +320,30 @@ fn patched(patch: &str, cwd: &Path, style: Style) -> Span {
         }
         _ => Span::styled(format!("{} files{change}", files.len()), style),
     }
+}
+
+fn batched(arguments: &serde_json::Value, cwd: &Path, style: Style) -> Option<Span> {
+    let edits = arguments.get("edits")?.as_array()?;
+    let mut files = Vec::new();
+    let (mut added, mut removed) = (0usize, 0usize);
+    for edit in edits {
+        if let Some(path) = edit.get("path").and_then(|value| value.as_str())
+            && !files.contains(&path)
+        {
+            files.push(path);
+        }
+        removed += edit.get("old").and_then(|value| value.as_str()).map_or(0, |text| text.lines().count());
+        added += edit.get("new").and_then(|value| value.as_str()).map_or(0, |text| text.lines().count());
+    }
+    let change = format!(" +{added} −{removed}");
+    Some(match files[..] {
+        [file] => {
+            let mut span = linked(file, cwd, style);
+            span.content = format!("{file}{change}").into();
+            span
+        }
+        _ => Span::styled(format!("{} files{change}", files.len()), style),
+    })
 }
 
 /// A question by what was asked and what the person chose — the only place in
@@ -390,20 +417,35 @@ pub(super) fn tool_body(name: &str, arguments: &str, output: &str, ok: bool) -> 
     patch_body(name, arguments).filter(|_| ok).unwrap_or_else(|| output.to_owned())
 }
 
-/// The patch without its envelope: the file headers and hunks are what a
-/// person reads, and `*** Begin Patch` says nothing they did not know.
+/// The patch or edit batch rendered as diff lines so `-`/`+` colouring works
+/// identically for both edit tools.
 fn patch_body(name: &str, arguments: &str) -> Option<String> {
-    (name == "apply_patch")
-        .then(|| serde_json::from_str::<serde_json::Value>(arguments).ok())
-        .flatten()
-        .and_then(|value| value.get("patch")?.as_str().map(str::to_owned))
-        .map(|patch| {
+    let value = serde_json::from_str::<serde_json::Value>(arguments).ok()?;
+    match name {
+        "apply_patch" => value.get("patch")?.as_str().map(|patch| {
             patch
                 .lines()
                 .filter(|line| !matches!(*line, "*** Begin Patch" | "*** End Patch"))
                 .collect::<Vec<_>>()
                 .join("\n")
-        })
+        }),
+        "edit_batch" => {
+            let edits = value.get("edits")?.as_array()?;
+            let mut lines = Vec::new();
+            for edit in edits {
+                let path = edit.get("path")?.as_str()?;
+                lines.push(format!("*** Update File: {path}"));
+                if let Some(old) = edit.get("old").and_then(|field| field.as_str()) {
+                    lines.extend(old.lines().map(|line| format!("-{line}")));
+                }
+                if let Some(new) = edit.get("new").and_then(|field| field.as_str()) {
+                    lines.extend(new.lines().map(|line| format!("+{line}")));
+                }
+            }
+            Some(lines.join("\n"))
+        }
+        _ => None,
+    }
 }
 
 /// Prefer the human-relevant argument (command/path/query) over raw JSON.

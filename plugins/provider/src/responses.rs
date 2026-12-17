@@ -113,8 +113,11 @@ impl Provider for Responses {
             request.header("content-type", "application/json").body(encoded).send().await.or_http()?,
         )
         .await?;
+        let headers = response.headers().clone();
         metrics.headers_ms = Some(elapsed(started));
-        read_stream_at(response, on_text, started, metrics).await
+        let mut turn = read_stream_at(response, &self.model, on_text, started, metrics).await?;
+        crate::attach_quota(&mut turn.metrics, &headers);
+        Ok(turn)
     }
 
     fn set_model(&mut self, model: String) {
@@ -285,6 +288,7 @@ fn elapsed(started: Instant) -> u64 {
 
 async fn read_stream_at<F>(
     response: reqwest::Response,
+    requested_model: &str,
     on_text: &mut F,
     started: Instant,
     metrics: RequestMetrics,
@@ -295,7 +299,10 @@ where
     let mut turn = AssistantTurn::text("");
     turn.content = None;
     turn.metrics = Some(metrics);
-    super::read_events(response, |line| process_sse_line_at(line, &mut turn, on_text, started)).await?;
+    super::read_events(response, |line| {
+        process_sse_line_at(line, requested_model, &mut turn, on_text, started)
+    })
+    .await?;
     turn.metrics.as_mut().unwrap().total_ms = Some(elapsed(started));
     Ok(turn)
 }
@@ -309,11 +316,12 @@ fn process_sse_line<F>(
 where
     F: FnMut(Chunk<'_>) + ?Sized,
 {
-    process_sse_line_at(line, turn, on_text, Instant::now())
+    process_sse_line_at(line, "", turn, on_text, Instant::now())
 }
 
 fn process_sse_line_at<F>(
     line: &[u8],
+    requested_model: &str,
     turn: &mut AssistantTurn,
     on_text: &mut F,
     started: Instant,
@@ -375,6 +383,10 @@ where
         // model's answer, and waiting for the connection to end is how a
         // finished turn was lost to a transport hiccup.
         "response.completed" => {
+            if let Some(served) = event.response.as_ref().and_then(|r| r.get("model")).and_then(Value::as_str)
+            {
+                crate::warn_model_substitution(requested_model, Some(served));
+            }
             let metrics = turn.metrics.as_mut().unwrap();
             metrics.cached_input_tokens = event
                 .response

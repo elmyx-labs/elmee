@@ -657,3 +657,90 @@ async fn a_tool_set_that_ends_its_runs_stops_them_when_it_is_dropped_and_others_
     assert!(!root.join("ended").exists(), "the run outlived the session that started it");
     assert!(root.join("kept").exists(), "a terminal's run is left to finish");
 }
+
+#[tokio::test]
+async fn edit_batch_applies_atomically_supports_replace_all_and_diagnoses_misses() {
+    let root = std::env::temp_dir().join(elmee_core::unique("edit-batch"));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("a.rs"), "let old = 1;\nlet other = old + 1;\n").unwrap();
+    fs::write(root.join("b.rs"), "line1\r\nline2\r\n").unwrap();
+    let mut tools = ToolSet::discover(root.clone()).unwrap();
+    let batch = |id: &str, value: serde_json::Value| ToolCall::new(id, "edit_batch", value.to_string());
+
+    // A miss on the second file leaves the first file untouched and names CRLF mismatch.
+    let (err, ok) = tools
+        .execute(&batch(
+            "1",
+            serde_json::json!({
+                "edits": [
+                    { "path": "a.rs", "old": "old", "new": "new", "count": 0 },
+                    { "path": "b.rs", "old": "line1\nline2", "new": "x\ny" }
+                ]
+            }),
+        ))
+        .await;
+    assert!(!ok && err.contains("CRLF"), "{err}");
+    assert!(fs::read_to_string(root.join("a.rs")).unwrap().contains("let old = 1;"));
+
+    // Pasted line numbers are diagnosed explicitly.
+    let (err, ok) = tools
+        .execute(&batch(
+            "2",
+            serde_json::json!({
+                "edits": [{ "path": "a.rs", "old": "   1 | let old = 1;", "new": "let x = 1;" }]
+            }),
+        ))
+        .await;
+    assert!(!ok && err.contains("line-number"), "{err}");
+
+    // Atomic multi-file edit with count: 0 replace-all and optional check.
+    let (out, ok) = tools
+        .execute(&batch(
+            "3",
+            serde_json::json!({
+                "edits": [
+                    { "path": "a.rs", "old": "old", "new": "fresh", "count": 0 },
+                    { "path": "b.rs", "old": "line1\r\nline2", "new": "ok1\r\nok2" }
+                ],
+                "check": "cat a.rs"
+            }),
+        ))
+        .await;
+    assert!(
+        ok && out.contains("Applied 2 edit(s) across 2 file(s)") && out.contains("let fresh = 1;"),
+        "{out}"
+    );
+    assert_eq!(fs::read_to_string(root.join("a.rs")).unwrap(), "let fresh = 1;\nlet other = fresh + 1;\n");
+    assert_eq!(fs::read_to_string(root.join("b.rs")).unwrap(), "ok1\r\nok2\r\n");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn exec_warns_when_a_pipeline_masks_exit_status_and_windows_minified_lines() {
+    assert!(shell::masks_exit_status("cargo test | tail -n 20"));
+    assert!(shell::masks_exit_status("false || true"));
+    assert!(shell::masks_exit_status("false; true"));
+    assert!(!shell::masks_exit_status("echo 'cargo test | tail -n 20'"));
+    assert!(!shell::masks_exit_status("set -o pipefail; cargo test | tail -n 20"));
+
+    let root = std::env::temp_dir().join(elmee_core::unique("exec-guards"));
+    fs::create_dir_all(&root).unwrap();
+    let mut tools = ToolSet::discover(root.clone()).unwrap();
+    let exec = |id: &str, command: &str| {
+        ToolCall::new(id, "exec", serde_json::json!({ "command": command }).to_string())
+    };
+
+    let (masked, ok) = tools.execute(&exec("1", "false | tail -n 5")).await;
+    assert!(ok && masked.contains("may mask a non-zero exit status"), "{masked}");
+
+    let (giant, ok) = tools
+        .execute(&exec("2", "printf 'first\\n'; printf 'x%.0s' $(seq 1 4000); printf '\\nlast\\n'"))
+        .await;
+    assert!(ok, "{giant}");
+    assert!(
+        giant.contains("first") && giant.contains("last") && giant.contains("bytes left out here"),
+        "{giant}"
+    );
+    assert!(giant.len() < 1500, "long single line should be windowed: {}", giant.len());
+    fs::remove_dir_all(root).unwrap();
+}

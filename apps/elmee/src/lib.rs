@@ -366,7 +366,11 @@ async fn compose(
     // MCP discovery may start user-declared processes to obtain their dynamic
     // schemas. Construct it only after every inert contribution has succeeded;
     // it is then the final atomic contribution before graph resolution.
-    if config.tools.as_ref().is_none_or(|allowed| allowed.iter().any(|tool| tool.starts_with("mcp__"))) {
+    if config.tools.as_ref().is_none_or(|allowed| {
+        allowed
+            .iter()
+            .any(|tool| tool.starts_with("mcp__") || matches!(tool.as_str(), "mcp_call" | "mcp_describe"))
+    }) {
         builder.plugin(
             elmee_plugin_mcp::McpPlugin::for_mode(!explain, config.cwd.clone(), config.mcp_servers.clone())
                 .await?,

@@ -189,6 +189,7 @@ fn expand_imports_within(
     }
     let base = source.parent().unwrap_or(root);
     let mut fenced = false;
+    let mut truncated = false;
     let mut expanded = String::with_capacity(content.len());
     for line in content.lines() {
         fenced ^= line.trim_start().starts_with("```");
@@ -203,6 +204,7 @@ fn expand_imports_within(
             .and_then(|path| {
                 let text = fs::read_to_string(&path).ok()?;
                 if text.len() > *remaining {
+                    truncated = true;
                     return None;
                 }
                 *remaining -= text.len();
@@ -215,6 +217,9 @@ fn expand_imports_within(
             None => expanded.push_str(line),
         }
         expanded.push('\n');
+    }
+    if truncated {
+        expanded.push_str("[TRUNCATED: @path import limit reached; read remaining files directly]\n");
     }
     expanded
 }

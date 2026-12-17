@@ -3,7 +3,12 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
+
+/// Completed receipts older than this are pruned opportunistically on startup
+/// so long-running workspaces do not accumulate unbounded history files.
+const HISTORY_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// A completed operation is persisted before publishing its result. The same
 /// receipt is reused after a crash; its result ID and body never change.
@@ -206,7 +211,38 @@ pub fn prepare_startup(root: &Path, peer: &str) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
+    prune_history(root, peer, HISTORY_TTL);
     Ok(())
+}
+
+/// Drop completed history receipts for `peer` older than `max_age` when no
+/// matching inbox item or execution journal still references the same id.
+fn prune_history(root: &Path, peer: &str, max_age: Duration) {
+    let dir = root.join("history").join(peer);
+    let Ok(entries) = fs::read_dir(&dir) else { return };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else { continue };
+        let Ok(age) = now.duration_since(modified) else { continue };
+        if age < max_age {
+            continue;
+        }
+        let Some(name) = path.file_name() else { continue };
+        if root.join("inbox").join(peer).join(name).exists()
+            || root.join("executions").join(peer).join(name).exists()
+        {
+            continue;
+        }
+        let _ = fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
@@ -455,6 +491,22 @@ mod tests {
         assert!(!inbox[0].1.expects_reply());
         let changed = Envelope { prompt: "different work".into(), ..request };
         assert!(replay_completed(&root, "worker", &changed).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_completed_history_is_pruned_unless_still_referenced_by_inbox() {
+        let root = std::env::temp_dir().join(crate::unique("mesh-history-prune"));
+        let history = root.join("history/worker");
+        let inbox = root.join("inbox/worker");
+        fs::create_dir_all(&history).unwrap();
+        fs::create_dir_all(&inbox).unwrap();
+        fs::write(history.join("old.json"), "{}").unwrap();
+        fs::write(history.join("active.json"), "{}").unwrap();
+        fs::write(inbox.join("active.json"), "{}").unwrap();
+        prune_history(&root, "worker", Duration::ZERO);
+        assert!(!history.join("old.json").exists(), "unreferenced stale receipt should be removed");
+        assert!(history.join("active.json").exists(), "receipt still in inbox must be preserved");
         fs::remove_dir_all(root).unwrap();
     }
 }

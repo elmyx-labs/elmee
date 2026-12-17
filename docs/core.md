@@ -135,22 +135,24 @@ behavior.
 
 ## Kernel tools
 
-`ask_user` participates in the same global definition namespace as
-handler tools:
+`ask_user` and `compact_context` participate in the same global definition
+namespace as handler tools:
 
 - collisions are rejected;
 - `--tools` can filter them;
 - the model sees ordinary function schemas;
-- execution is routed before plugin handlers because it requires private loop
-  state.
+- execution is routed before plugin handlers because both require private loop
+  state (`ask_user` pauses for interactive input; `compact_context` folds active
+  history in-place with a model-authored summary and zero extra LLM call).
 
-No plugin should declare its schema. Conversely, a new product feature must
+No plugin should declare their schemas. Conversely, a new product feature must
 not become a kernel tool simply to avoid writing a handler. It qualifies only
 if no plugin can implement it without privileged access to private turn state.
 
 `AgentBuilder::interactive(false)` omits `ask_user` when the frontend cannot
-answer it. The stock one-shot frontend uses this; TUI and ACP keep it. An
-explicit allowlist requesting an unavailable tool is rejected, not silently
+answer it. The stock one-shot frontend uses this; TUI and ACP keep it.
+`compact_context` is offered whenever compaction is enabled (`compact_chars > 0`).
+An explicit allowlist requesting an unavailable tool is rejected, not silently
 expanded to include a capability the frontend cannot fulfil.
 
 ## Invariants of a turn

@@ -235,5 +235,21 @@ mod tests {
             usage(&app)
         );
         assert_eq!([tokens(950), tokens(32_000), tokens(1_048_576)], ["950", "32k", "1M"]);
+
+        app.apply_event(elmee_core::AgentEvent::ModelEnd {
+            ok: true,
+            input_tokens: 1_000,
+            output_tokens: 200,
+            duration_ms: 50,
+            metrics: Some(elmee_core::provider::RequestMetrics {
+                cached_input_tokens: Some(750),
+                rate_limit_remaining: Some(42),
+                rate_limit_reset: Some("12s".into()),
+                ..Default::default()
+            }),
+        });
+        let report = usage(&app);
+        assert!(report.contains("75% cached"), "{report}");
+        assert!(report.contains("quota   42 remaining · resets 12s"), "{report}");
     }
 }

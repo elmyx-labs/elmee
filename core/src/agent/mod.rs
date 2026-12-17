@@ -128,7 +128,7 @@ impl Agent {
         system_prompt: String,
         interactive: bool,
     ) -> Result<Self> {
-        plugins.add_kernel_tools(answers::definitions(interactive))?;
+        plugins.add_kernel_tools(answers::definitions(interactive, compact_chars > 0))?;
         plugins.resolve_agent()?;
         let session = plugins.take_session();
         let token_ledger = plugins.token_ledger()?;
@@ -271,6 +271,7 @@ impl Agent {
         for _ in 0..self.steps() {
             self.inject_background(interactor)?;
             self.follow_window();
+            self.enforce_image_floor();
             if self.over_threshold() && !self.compaction_is_futile {
                 let before = self.load();
                 if let Some((notes, summary)) = self.make_room(on_event).await? {

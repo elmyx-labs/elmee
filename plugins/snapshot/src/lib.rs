@@ -23,6 +23,10 @@ use std::path::{Path, PathBuf};
 
 use tokio::process::Command;
 
+/// Cap kept index copies per workspace so long-lived projects never accumulate
+/// unbounded snapshot files or loose git objects on disk.
+const MAX_KEPT_SNAPSHOTS: usize = 50;
+
 #[derive(Clone)]
 pub struct Snapshots {
     git_dir: PathBuf,
@@ -132,8 +136,44 @@ impl Snapshots {
             std::fs::create_dir_all(kept.parent()?).ok()?;
             std::fs::write(&partial, bytes).ok()?;
             std::fs::rename(partial, kept).ok()?;
+            if self.prune_snapshots(&name) > 0 {
+                let _ = self.git(&index, &["gc", "--auto", "--quiet"]).await;
+            }
         }
         Some(name)
+    }
+
+    /// Keep the newest `MAX_KEPT_SNAPSHOTS` index copies (plus `keep`) and
+    /// drop older ones, returning how many were removed.
+    fn prune_snapshots(&self, keep: &str) -> usize {
+        let dir = self.git_dir.join("elmee-snapshots");
+        let Ok(entries) = std::fs::read_dir(&dir) else { return 0 };
+        let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if path.file_name().and_then(|n| n.to_str()) == Some(keep) {
+                    return None;
+                }
+                let meta = entry.metadata().ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                Some((meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH), path))
+            })
+            .collect();
+        let keep_others = MAX_KEPT_SNAPSHOTS.saturating_sub(1);
+        if files.len() <= keep_others {
+            return 0;
+        }
+        files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        let mut removed = 0;
+        for (_, path) in files.into_iter().skip(keep_others) {
+            if std::fs::remove_file(path).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     /// Put the working tree back to a snapshot: files changed since are
@@ -263,6 +303,25 @@ mod tests {
         snapshots.restore(&left).await.unwrap();
         assert_eq!(std::fs::read_to_string(cwd.join("c.txt")).unwrap(), "created and never scanned");
         assert!(snapshots.restore("../index").await.is_err(), "a snapshot is named, never pathed");
+        let _ = std::fs::remove_dir_all(&snapshots.git_dir);
+        let _ = std::fs::remove_dir_all(cwd);
+    }
+
+    #[test]
+    fn old_snapshots_beyond_the_ceiling_are_pruned_while_the_current_one_stays() {
+        let cwd = std::env::temp_dir().join(elmee_core::unique("prune-snapshots"));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let snapshots = Snapshots::new(&cwd);
+        let dir = snapshots.git_dir.join("elmee-snapshots");
+        std::fs::create_dir_all(&dir).unwrap();
+        for index in 0..MAX_KEPT_SNAPSHOTS + 5 {
+            std::fs::write(dir.join(format!("{index:016x}")), "snap").unwrap();
+        }
+        std::fs::write(dir.join("current"), "snap").unwrap();
+        let removed = snapshots.prune_snapshots("current");
+        assert_eq!(removed, 6);
+        assert!(dir.join("current").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), MAX_KEPT_SNAPSHOTS);
         let _ = std::fs::remove_dir_all(&snapshots.git_dir);
         let _ = std::fs::remove_dir_all(cwd);
     }

@@ -252,10 +252,16 @@ impl McpRegistry {
     }
 }
 
+/// Past this many MCP tools, expose two frozen gateway tools (`mcp_describe`
+/// and `mcp_call`) instead of dumping every remote schema into `tools[]`,
+/// preserving prompt-prefix cache and context room on small windows.
+const GATEWAY_THRESHOLD: usize = 12;
+
 /// MCP as a tool plugin: the servers a session was given and the machine
 /// declares, connected once when the agent is composed.
 pub struct McpPlugin {
     registry: McpRegistry,
+    gateway: Vec<Value>,
 }
 
 impl McpPlugin {
@@ -264,7 +270,11 @@ impl McpPlugin {
     /// same capability inertly. Either way this is the final construction step,
     /// because discovery may start processes.
     pub async fn for_mode(live: bool, cwd: PathBuf, given: Vec<Declared>) -> Result<Self> {
-        if live { Self::discover(cwd, given).await } else { Ok(Self { registry: McpRegistry::default() }) }
+        if live {
+            Self::discover(cwd, given).await
+        } else {
+            Ok(Self { registry: McpRegistry::default(), gateway: Vec::new() })
+        }
     }
 
     async fn discover(cwd: PathBuf, given: Vec<Declared>) -> Result<Self> {
@@ -274,8 +284,63 @@ impl McpPlugin {
         for warning in &registry.warnings {
             elmee_core::diagnostic!("elmee: {warning}");
         }
-        Ok(Self { registry })
+        let gateway = gateway_definitions(registry.definitions());
+        Ok(Self { registry, gateway })
     }
+}
+
+fn gateway_definitions(definitions: &[Value]) -> Vec<Value> {
+    if definitions.len() <= GATEWAY_THRESHOLD {
+        return Vec::new();
+    }
+    let mut catalog: Vec<String> = definitions
+        .iter()
+        .filter_map(|definition| {
+            let name = definition["function"]["name"].as_str()?;
+            let desc = definition["function"]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .lines()
+                .find(|line| !line.starts_with("<mcp_description") && !line.starts_with("</mcp_description"))
+                .unwrap_or_default();
+            Some(format!("- {name}: {}", elmee_core::text::clip(desc.trim(), 80)))
+        })
+        .collect();
+    catalog.sort();
+    let index = elmee_core::text::clip(&catalog.join("\n"), 4_096);
+    vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "mcp_describe",
+                "description": "Return the full JSON parameter schema for one or more MCP tools listed on mcp_call.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "tools": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "required": ["tools"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "mcp_call",
+                "description": format!(
+                    "Invoke an MCP tool by name. Call mcp_describe first if you need its schema.\nAvailable MCP tools:\n{index}"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "arguments": { "type": "object" }
+                    },
+                    "required": ["name"]
+                }
+            }
+        }),
+    ]
 }
 
 impl Plugin for McpPlugin {
@@ -290,30 +355,120 @@ impl Plugin for McpPlugin {
 
 impl Handler for McpPlugin {
     fn definitions(&self) -> &[Value] {
-        self.registry.definitions()
+        if self.gateway.is_empty() { self.registry.definitions() } else { &self.gateway }
     }
 
     fn execute<'a>(&'a mut self, call: &'a ToolCall) -> PluginFuture<'a, ToolOutcome> {
         Box::pin(async move {
-            match self.registry.call(&call.function.name, &call.function.arguments).await {
-                Ok((output, images, failed)) => {
-                    let framed = elmee_core::text::fenced("mcp_output", " trusted=\"no\"", &output);
-                    let mut outcome = if failed {
-                        ToolOutcome::new(format!("Error: {framed}"), false)
-                    } else {
-                        ToolOutcome::new(framed, true)
-                    };
-                    outcome.images = images;
-                    outcome
-                }
-                Err(error) => ToolOutcome::new(format!("Error: {error}"), false),
+            if !self.gateway.is_empty() {
+                return self.execute_gateway(call).await;
             }
+            self.call_direct(&call.function.name, &call.function.arguments, false).await
         })
     }
 
     fn report(&self) -> String {
         self.registry.report()
     }
+}
+
+impl McpPlugin {
+    async fn execute_gateway(&mut self, call: &ToolCall) -> ToolOutcome {
+        match call.function.name.as_str() {
+            "mcp_describe" => {
+                #[derive(Deserialize)]
+                struct Args {
+                    tools: Vec<String>,
+                }
+                let args = match serde_json::from_str::<Args>(&call.function.arguments) {
+                    Ok(args) => args,
+                    Err(error) => {
+                        return ToolOutcome::new(
+                            format!("Error: invalid mcp_describe input: {error}"),
+                            false,
+                        );
+                    }
+                };
+                let schemas: Vec<Value> = args
+                    .tools
+                    .iter()
+                    .filter_map(|name| {
+                        self.registry
+                            .definitions()
+                            .iter()
+                            .find(|def| def["function"]["name"].as_str() == Some(name.as_str()))
+                            .cloned()
+                    })
+                    .collect();
+                if schemas.is_empty() {
+                    return ToolOutcome::new("Error: no matching MCP tools found", false);
+                }
+                ToolOutcome::new(serde_json::to_string_pretty(&schemas).unwrap_or_default(), true)
+            }
+            "mcp_call" => {
+                #[derive(Deserialize)]
+                struct Args {
+                    name: String,
+                    #[serde(default = "default_object")]
+                    arguments: Value,
+                }
+                let args = match serde_json::from_str::<Args>(&call.function.arguments) {
+                    Ok(args) => args,
+                    Err(error) => {
+                        return ToolOutcome::new(format!("Error: invalid mcp_call input: {error}"), false);
+                    }
+                };
+                let serialized = serde_json::to_string(&args.arguments).unwrap_or_else(|_| "{}".into());
+                self.call_direct(&args.name, &serialized, true).await
+            }
+            other => ToolOutcome::new(format!("Error: unknown MCP gateway tool {other}"), false),
+        }
+    }
+
+    async fn call_direct(
+        &mut self,
+        name: &str,
+        arguments: &str,
+        attach_schema_on_error: bool,
+    ) -> ToolOutcome {
+        match self.registry.call(name, arguments).await {
+            Ok((output, images, failed)) => {
+                let framed = elmee_core::text::fenced("mcp_output", " trusted=\"no\"", &output);
+                let mut outcome = if failed {
+                    let schema_hint = attach_schema_on_error
+                        .then(|| self.schema_for(name))
+                        .flatten()
+                        .map(|schema| format!("\nSchema for {name}:\n{schema}"))
+                        .unwrap_or_default();
+                    ToolOutcome::new(format!("Error: {framed}{schema_hint}"), false)
+                } else {
+                    ToolOutcome::new(framed, true)
+                };
+                outcome.images = images;
+                outcome
+            }
+            Err(error) => {
+                let schema_hint = attach_schema_on_error
+                    .then(|| self.schema_for(name))
+                    .flatten()
+                    .map(|schema| format!("\nSchema for {name}:\n{schema}"))
+                    .unwrap_or_default();
+                ToolOutcome::new(format!("Error: {error}{schema_hint}"), false)
+            }
+        }
+    }
+
+    fn schema_for(&self, name: &str) -> Option<String> {
+        self.registry
+            .definitions()
+            .iter()
+            .find(|def| def["function"]["name"].as_str() == Some(name))
+            .and_then(|def| serde_json::to_string_pretty(&def["function"]["parameters"]).ok())
+    }
+}
+
+fn default_object() -> Value {
+    json!({})
 }
 
 /// Where servers are declared, and whether that place speaks with the user's

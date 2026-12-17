@@ -20,22 +20,39 @@ pub(super) struct ModelsFile {
     /// the project, and names no model at all.
     #[serde(default, rename = "modelAliases")]
     pub(super) aliases: BTreeMap<String, Roster>,
+    /// Ordered fallback `provider/model` specs tried automatically with a
+    /// process-local cooldown when the active model hits quota or 5xx errors.
+    #[serde(default)]
+    pub(super) fallbacks: Vec<String>,
 }
 
-/// One model or several. Several is a set to choose from — the shape a
-/// multi-model review is declared in.
+/// One model, several models, or a named profile with notes on when to pick it.
 #[derive(Deserialize, Clone)]
 #[serde(untagged)]
 pub(super) enum Roster {
     One(String),
     Many(Vec<String>),
+    Profile {
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        models: Vec<String>,
+        #[serde(default)]
+        notes: Option<String>,
+    },
 }
 
 impl Roster {
-    pub(super) fn into_vec(self) -> Vec<String> {
+    pub(super) fn into_parts(self) -> (Vec<String>, Option<String>) {
         match self {
-            Self::One(model) => vec![model],
-            Self::Many(models) => models,
+            Self::One(model) => (vec![model], None),
+            Self::Many(models) => (models, None),
+            Self::Profile { model, mut models, notes } => {
+                if let Some(one) = model {
+                    models.insert(0, one);
+                }
+                (models, notes.filter(|text| !text.trim().is_empty()))
+            }
         }
     }
 }
@@ -259,6 +276,8 @@ pub fn load(cwd: &Path) -> Result<Registry> {
     let mut default_model = None;
     let mut windows: BTreeMap<String, usize> = BTreeMap::new();
     let mut aliases = BTreeMap::new();
+    let mut alias_notes = BTreeMap::new();
+    let mut fallbacks = Vec::new();
     let project_path = cwd.join(".elmee/models.json");
     if let Some(home) = std::env::var_os("HOME") {
         let path = PathBuf::from(home).join(".elmee/models.json");
@@ -267,14 +286,18 @@ pub fn load(cwd: &Path) -> Result<Registry> {
                 .map_err(|error| Error::Config(format!("{}: {error}", path.display())))?;
             // Taken out before the rest is applied, because it is the one thing
             // in the file no other stage has an opinion about.
-            aliases = std::mem::take(&mut file.aliases)
-                .into_iter()
-                .map(|(name, models)| (name, models.into_vec()))
-                .collect();
+            for (name, roster) in std::mem::take(&mut file.aliases) {
+                let (models, notes) = roster.into_parts();
+                aliases.insert(name.clone(), models);
+                if let Some(notes) = notes {
+                    alias_notes.insert(name, notes);
+                }
+            }
+            fallbacks = std::mem::take(&mut file.fallbacks);
             apply_machine_file(file, &path, &mut entries, &mut default_model, &mut windows)?;
             // In HOME (or through a link) the machine file also occupies the project path.
             if path == project_path || same_file(&path, &project_path) {
-                return Ok(Registry { entries, default_model, windows, aliases });
+                return Ok(Registry { entries, default_model, windows, aliases, alias_notes, fallbacks });
             }
         }
     }
@@ -305,7 +328,7 @@ pub fn load(cwd: &Path) -> Result<Registry> {
             }
         }
     }
-    Ok(Registry { entries, default_model, windows, aliases })
+    Ok(Registry { entries, default_model, windows, aliases, alias_notes, fallbacks })
 }
 
 fn same_file(left: &Path, right: &Path) -> bool {

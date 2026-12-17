@@ -115,12 +115,18 @@ fn speech_and_thinking_are_separate_and_the_rest_is_silence() {
         input_tokens: 400,
         output_tokens: 9,
         duration_ms: 1,
-        metrics: None,
+        metrics: Some(elmee_core::provider::RequestMetrics {
+            cached_input_tokens: Some(300),
+            rate_limit_remaining: Some(15),
+            ..Default::default()
+        }),
     };
     let usage = of(&charged).unwrap();
     assert_eq!(usage["sessionUpdate"], "usage_update");
     assert_eq!(usage["used"], 400);
     assert_eq!(usage["size"], 1000);
+    assert_eq!(usage["_meta"]["elmee"]["cacheHitPct"], 75);
+    assert_eq!(usage["_meta"]["elmee"]["request"]["rate_limit_remaining"], 15);
     assert!(update::of(Path::new(CWD), None, &charged).is_none());
 }
 

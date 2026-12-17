@@ -12,6 +12,7 @@
 mod context;
 mod lmstudio;
 mod multi;
+mod ollama;
 mod openai;
 mod responses;
 
@@ -82,6 +83,53 @@ where
         return Ok(());
     }
     Err(Error::Provider("provider stream ended before its terminal event".into()))
+}
+
+pub(crate) fn passive_quota(headers: &reqwest::header::HeaderMap) -> (Option<u64>, Option<String>) {
+    let remaining = ["x-ratelimit-remaining-requests", "x-ratelimit-remaining-tokens"]
+        .iter()
+        .find_map(|name| headers.get(*name)?.to_str().ok()?.trim().parse::<u64>().ok());
+    let reset =
+        ["x-ratelimit-reset-requests", "x-ratelimit-reset-tokens", "retry-after"].iter().find_map(|name| {
+            let value = headers.get(*name)?.to_str().ok()?.trim();
+            (!value.is_empty()).then(|| value.to_owned())
+        });
+    (remaining, reset)
+}
+
+pub(crate) fn attach_quota(
+    metrics: &mut Option<elmee_core::provider::RequestMetrics>,
+    headers: &reqwest::header::HeaderMap,
+) {
+    let (remaining, reset) = passive_quota(headers);
+    if remaining.is_some() || reset.is_some() {
+        let slot = metrics.get_or_insert_with(|| elmee_core::provider::RequestMetrics {
+            attempts: 1,
+            ..Default::default()
+        });
+        slot.rate_limit_remaining = remaining;
+        slot.rate_limit_reset = reset;
+    }
+}
+
+/// Warn once per mismatch when a provider silently serves a different model
+/// than the one requested (ignoring date/tag suffixes and provider prefixes).
+pub(crate) fn warn_model_substitution(requested: &str, served: Option<&str>) {
+    let Some(served) = served.map(str::trim).filter(|name| !name.is_empty()) else { return };
+    let normalize = |name: &str| {
+        let bare = name.rsplit('/').next().unwrap_or(name);
+        bare.split(':').next().unwrap_or(bare).to_ascii_lowercase()
+    };
+    let (req, got) = (normalize(requested), normalize(served));
+    if req.is_empty()
+        || got.is_empty()
+        || req == got
+        || got.starts_with(&format!("{req}-"))
+        || req.starts_with(&format!("{got}-"))
+    {
+        return;
+    }
+    elmee_core::diagnostic!("elmee: requested model {requested:?} but provider answered as {served:?}");
 }
 
 /// A response worth reading, and whether it arrives as events.

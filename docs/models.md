@@ -64,12 +64,22 @@ one down is the choice a filter would undo. For example:
       ]
     }
   },
+  "fallbacks": [
+    "openrouter/anthropic/claude-sonnet-4",
+    "ollama/qwen3-coder"
+  ],
   "modelAliases": {
-    "research": "ollama/qwen3-coder",
-    "review": [
-      "codex/gpt-5.6-terra",
-      "ollama/qwen3-coder"
-    ]
+    "research": {
+      "model": "ollama/qwen3-coder",
+      "notes": "fast local reader; cheap for exploration"
+    },
+    "review": {
+      "models": [
+        "codex/gpt-5.6-terra",
+        "ollama/qwen3-coder"
+      ],
+      "notes": "cross-model adversarial reviewer"
+    }
   }
 }
 ```
@@ -77,8 +87,24 @@ one down is the choice a filter would undo. For example:
 Supported provider protocol values are `openai-completions` and
 `openai-responses`; Codex uses the Responses adapter with `"subscription": "codex"`
 (and optional `"clientVersion"` to override the version sent to the catalogue
-endpoint). Built-in `ollama` also honours `ELMEE_BASE_URL` when set. Endpoints
+endpoint). Built-in `ollama` also honours `ELMEE_BASE_URL` when set, uses
+Ollama's native `/api/chat` endpoint with `"truncate": false` (falling back to
+`/v1/chat/completions` on 404) so long contexts fail loudly instead of losing
+their system prompt silently, and reads `num_ctx` from `/api/show`. Endpoints
 are declared, never guessed by probing.
+
+Top-level `"fallbacks"` in `~/.elmee/models.json` lists backup model specs to
+try automatically (with a 120-second cooldown per failing target and reasoning
+history sanitized across providers) when the primary endpoint hits quota, rate
+limits (429), 5xx errors or transport failures. Each entry in `"modelAliases"`
+may be a string, a list of strings, or an object `{ "model" | "models", "notes" }`;
+the optional `"notes"` travel with the alias roster shown to `spawn_agent`.
+
+On OpenAI-compatible endpoints, elmee sends `prompt_cache_key` for remote hosts
+(and OpenRouter `anthropic/*` ephemeral cache breakpoints), captures and echoes
+`reasoning_content` for thinking models, learns endpoint parameter quirks only
+after a successful response, warns if a gateway silently substitutes a different
+model, and records passive `x-ratelimit-remaining-*` headers when present.
 
 Model resolution order is:
 

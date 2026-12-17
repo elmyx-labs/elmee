@@ -55,20 +55,33 @@ fn changed(messages: &[Message]) -> BTreeSet<String> {
         {
             files.extend(kept.lines().skip(1).map_while(|line| line.strip_prefix("- ")).map(str::to_owned));
         }
-        for call in message
-            .tool_calls
-            .iter()
-            .filter(|call| call.function.name == "apply_patch" && !failed.contains(call.id.as_str()))
-        {
+        for call in message.tool_calls.iter().filter(|call| !failed.contains(call.id.as_str())) {
             let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&call.function.arguments) else {
                 continue;
             };
-            files.extend(arguments["patch"].as_str().unwrap_or_default().lines().filter_map(|line| {
-                [patch::UPDATE, patch::ADD, patch::DELETE, patch::MOVE]
-                    .iter()
-                    .find_map(|marker| line.strip_prefix(marker))
-                    .map(|path| path.trim().to_owned())
-            }));
+            match call.function.name.as_str() {
+                "apply_patch" => {
+                    files.extend(arguments["patch"].as_str().unwrap_or_default().lines().filter_map(
+                        |line| {
+                            [patch::UPDATE, patch::ADD, patch::DELETE, patch::MOVE]
+                                .iter()
+                                .find_map(|marker| line.strip_prefix(marker))
+                                .map(|path| path.trim().to_owned())
+                        },
+                    ));
+                }
+                "edit_batch" => {
+                    if let Some(edits) = arguments["edits"].as_array() {
+                        files.extend(
+                            edits
+                                .iter()
+                                .filter_map(|edit| edit["path"].as_str())
+                                .map(|path| path.trim().to_owned()),
+                        );
+                    }
+                }
+                _ => {}
+            }
         }
     }
     files
@@ -89,12 +102,21 @@ mod tests {
                 serde_json::json!({ "patch": "*** Begin Patch\n*** Update File: src/a.rs\n-x\n+y\n*** Add File: src/new.rs\n+z\n*** End Patch" })
                     .to_string(),
             ),
-            ToolCall::new("2", "exec", r#"{"command":"echo '*** Update File: not/a/patch'"}"#),
+            ToolCall::new(
+                "2",
+                "edit_batch",
+                serde_json::json!({ "edits": [{ "path": "src/batch.rs", "old": "a", "new": "b" }] })
+                    .to_string(),
+            ),
+            ToolCall::new("3", "exec", r#"{"command":"echo '*** Update File: not/a/patch'"}"#),
         ];
         let earlier = Message::system(format!(
             "# Conversation summary\n\n## Goal\nx\n\n{HEADING}\n- old/b.rs\n\nStill to do"
         ));
         let files = changed(&[earlier, patching]);
-        assert_eq!(files.into_iter().collect::<Vec<_>>(), ["old/b.rs", "src/a.rs", "src/new.rs"]);
+        assert_eq!(
+            files.into_iter().collect::<Vec<_>>(),
+            ["old/b.rs", "src/a.rs", "src/batch.rs", "src/new.rs"]
+        );
     }
 }

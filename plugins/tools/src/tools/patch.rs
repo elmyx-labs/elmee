@@ -20,8 +20,8 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    edit::{after_line, edit},
-    schema::PatchArgs,
+    edit::{after_line, edit, replace_exact},
+    schema::{EditBatchArgs, PatchArgs},
     workspace::{Fingerprint, Workspace},
 };
 use crate::{Error, Result};
@@ -197,10 +197,61 @@ pub(super) fn apply(workspace: &mut Workspace, args: &PatchArgs) -> Result<Strin
             }
         }
     }
+    commit_staged(workspace, &staged)?;
+    Ok(format!("Applied patch to {} file(s):\n{}", changes.len(), report.join("\n")))
+}
+
+/// Apply an atomic batch of exact `old -> new` replacements across one or more
+/// existing files, sharing the fingerprint verification and rollback guarantees
+/// of `apply_patch`.
+pub(super) fn apply_batch(workspace: &mut Workspace, args: &EditBatchArgs) -> Result<String> {
+    if args.edits.is_empty() {
+        return Err(Error::Tool("edits must contain at least one edit".into()));
+    }
+    let mut staged: Vec<Stage> = Vec::new();
+    let mut touched: Vec<String> = Vec::new();
+    for (index, item) in args.edits.iter().enumerate() {
+        let (relative, disk, expected) = workspace.edit_source(&item.path)?;
+        let current = staged
+            .iter()
+            .rev()
+            .find_map(|stage| match stage {
+                Stage::Write { relative: at, text, .. } if *at == relative => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or(disk);
+        let original_expected = staged
+            .iter()
+            .find_map(|stage| match stage {
+                Stage::Write { relative: at, expected, .. } if *at == relative => *expected,
+                _ => None,
+            })
+            .unwrap_or(expected);
+        let count = item.count.unwrap_or(1);
+        let next = replace_exact(&current, &item.old, &item.new, count).map_err(|error| {
+            Error::Tool(format!(
+                "edit {} of {} in {} did not apply, so nothing in this batch was written: {error}",
+                index + 1,
+                args.edits.len(),
+                item.path
+            ))
+        })?;
+        staged.retain(|stage| !matches!(stage, Stage::Write { relative: at, .. } if *at == relative));
+        staged.push(Stage::Write { relative, text: next, expected: Some(original_expected) });
+        if !touched.iter().any(|seen| seen == &item.path) {
+            touched.push(item.path.clone());
+        }
+    }
+    commit_staged(workspace, &staged)?;
+    let report = touched.iter().map(|path| format!("M {path}")).collect::<Vec<_>>().join("\n");
+    Ok(format!("Applied {} edit(s) across {} file(s):\n{report}", args.edits.len(), touched.len()))
+}
+
+fn commit_staged(workspace: &Workspace, staged: &[Stage]) -> Result<()> {
     // Recheck every target before the first write. Individual commits check
     // again, but this pass prevents an already-known collision late in a
     // multi-file patch from leaving the earlier files changed.
-    for stage in &staged {
+    for stage in staged {
         match stage {
             Stage::Write { relative, expected, .. } => workspace.verify(relative, *expected)?,
             Stage::Remove { relative, expected } => workspace.verify(relative, Some(*expected))?,
@@ -218,7 +269,7 @@ pub(super) fn apply(workspace: &mut Workspace, args: &PatchArgs) -> Result<Strin
         }
     }
     let mut done: Vec<(&Path, Option<Vec<u8>>)> = Vec::new();
-    for stage in &staged {
+    for stage in staged {
         let before = std::fs::read(stage.target()).ok();
         let applied = match stage {
             Stage::Write { relative, text, expected } => workspace.commit(relative, text, *expected),
@@ -238,7 +289,7 @@ pub(super) fn apply(workspace: &mut Workspace, args: &PatchArgs) -> Result<Strin
         }
         done.push((stage.target(), before));
     }
-    Ok(format!("Applied patch to {} file(s):\n{}", changes.len(), report.join("\n")))
+    Ok(())
 }
 
 pub fn parse(text: &str) -> Result<Vec<Change>> {

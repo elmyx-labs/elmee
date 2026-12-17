@@ -37,7 +37,15 @@ pub(super) async fn exec(cwd: &Path, args: &ExecArgs, ids: &mut Vec<String>) -> 
     let waited = tokio::time::timeout(yield_for, started.wait()).await;
     waiting.armed = false;
     match waited {
-        Ok(Ok(_)) => Ok(runs::take_output(cwd, &id, limit)),
+        Ok(Ok(_)) => {
+            let mut output = runs::take_output(cwd, &id, limit);
+            if elmee_core::text::exit_status(&output).is_none() && masks_exit_status(&args.command) {
+                output.push_str(
+                    "\n[note: pipeline or fallback (| tail/head/..., || true, ; true) may mask a non-zero exit status]",
+                );
+            }
+            Ok(output)
+        }
         Ok(Err(error)) => {
             runs::abandon(cwd, &id);
             Err(error)
@@ -48,6 +56,89 @@ pub(super) async fn exec(cwd: &Path, args: &ExecArgs, ids: &mut Vec<String>) -> 
             yield_for.as_millis()
         )),
     }
+}
+
+/// Detect shell patterns that turn an upstream failure into exit 0 (`cargo test | tail`,
+/// `cmd || true`, `cmd; true`) so the model does not mistake masked output for a green run.
+pub(super) fn masks_exit_status(command: &str) -> bool {
+    let unquoted = strip_quotes_and_comments(command);
+    let bytes = unquoted.as_bytes();
+    let has_pipefail = unquoted.contains("pipefail");
+    let mut index = 0;
+    while index < bytes.len() {
+        let rest = &unquoted[index..];
+        if let Some(after) = rest.strip_prefix("||") {
+            let word = next_word(after);
+            if matches!(word, "true" | ":") {
+                return true;
+            }
+            index += 2;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix(';') {
+            let word = next_word(after);
+            if matches!(word, "true" | ":") {
+                return true;
+            }
+            index += 1;
+            continue;
+        }
+        if bytes[index] == b'|' && !has_pipefail {
+            let word = next_word(&rest[1..]);
+            if matches!(word, "tail" | "head" | "tee" | "cat" | "wc" | "sed" | "awk" | "cut" | "tr" | "sort")
+            {
+                return true;
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+fn next_word(text: &str) -> &str {
+    text.trim_start()
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, ';' | '|' | '&' | ')' | '('))
+        .next()
+        .unwrap_or_default()
+}
+
+fn strip_quotes_and_comments(command: &str) -> String {
+    let mut out = String::with_capacity(command.len());
+    let mut chars = command.chars().peekable();
+    let mut quote: Option<char> = None;
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if ch == '\'' {
+                    quote = None;
+                }
+            }
+            Some('"') => {
+                if ch == '\\' {
+                    let _ = chars.next();
+                } else if ch == '"' {
+                    quote = None;
+                }
+            }
+            None => match ch {
+                '\\' => {
+                    let _ = chars.next();
+                }
+                '\'' | '"' => quote = Some(ch),
+                '#' if out.is_empty() || out.ends_with(|prev: char| prev.is_whitespace() || prev == ';') => {
+                    for skip in chars.by_ref() {
+                        if skip == '\n' {
+                            out.push('\n');
+                            break;
+                        }
+                    }
+                }
+                _ => out.push(ch),
+            },
+            _ => {}
+        }
+    }
+    out
 }
 
 struct Abandon<'a> {

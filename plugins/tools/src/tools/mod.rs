@@ -152,6 +152,7 @@ impl ToolSet {
         let arguments = &call.function.arguments;
         match call.function.name.as_str() {
             "apply_patch" => self.patch(parse(arguments)?).await,
+            "edit_batch" => self.edit_batch(parse(arguments)?).await,
             "exec" => shell::exec(self.workspace.root(), &parse(arguments)?, &mut self.runs).await,
             name => Err(Error::Tool(format!("unknown tool: {name}"))),
         }
@@ -167,7 +168,16 @@ impl ToolSet {
     /// beside it, not instead of it.
     async fn patch(&mut self, args: schema::PatchArgs) -> Result<String> {
         let applied = patch::apply(&mut self.workspace, &args)?;
-        let Some(command) = args.check else { return Ok(applied) };
+        self.run_check(applied, args.check).await
+    }
+
+    async fn edit_batch(&mut self, args: schema::EditBatchArgs) -> Result<String> {
+        let applied = patch::apply_batch(&mut self.workspace, &args)?;
+        self.run_check(applied, args.check).await
+    }
+
+    async fn run_check(&mut self, applied: String, check: Option<String>) -> Result<String> {
+        let Some(command) = check else { return Ok(applied) };
         let check = schema::ExecArgs { command, yield_ms: None, max_output_bytes: None };
         let output = shell::exec(self.workspace.root(), &check, &mut self.runs)
             .await

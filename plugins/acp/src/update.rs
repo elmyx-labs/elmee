@@ -21,7 +21,7 @@ fn kind(tool: &str, changes: &[Change]) -> &'static str {
         "view_image" => "read",
         "apply_patch" if changes.iter().all(|change| change.kind == Kind::Delete) => "delete",
         "apply_patch" if changes.iter().any(|change| change.move_to.is_some()) => "move",
-        "apply_patch" => "edit",
+        "apply_patch" | "edit_batch" => "edit",
         "exec" => "execute",
         _ => "other",
     }
@@ -73,9 +73,34 @@ pub(crate) fn start(cwd: &Path, id: &str, name: &str, arguments: &str) -> Value 
         }
         _ => Vec::new(),
     };
-    let locations: Vec<Value> = match name {
-        "view_image" => parsed["path"].as_str().map(|path| absolute(cwd, path)).into_iter().collect(),
-        _ => changes.iter().map(|change| absolute(cwd, &change.path)).collect(),
+    let (locations, content): (Vec<Value>, Vec<Value>) = match name {
+        "view_image" => {
+            (parsed["path"].as_str().map(|path| absolute(cwd, path)).into_iter().collect(), Vec::new())
+        }
+        "edit_batch" => {
+            let edits = parsed["edits"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let locations = edits
+                .iter()
+                .filter_map(|edit| edit["path"].as_str())
+                .map(|path| absolute(cwd, path))
+                .collect();
+            let content = edits
+                .iter()
+                .filter_map(|edit| {
+                    let path = edit["path"].as_str()?;
+                    let old = edit["old"].as_str()?;
+                    let new = edit["new"].as_str()?;
+                    Some(json!({
+                        "type": "diff",
+                        "path": cwd.join(path),
+                        "oldText": old,
+                        "newText": new,
+                    }))
+                })
+                .collect();
+            (locations, content)
+        }
+        _ => (changes.iter().map(|change| absolute(cwd, &change.path)).collect(), diffs(cwd, &changes)),
     };
     json!({
         "sessionUpdate": "tool_call",
@@ -85,7 +110,7 @@ pub(crate) fn start(cwd: &Path, id: &str, name: &str, arguments: &str) -> Value 
         "kind": kind(name, &changes),
         "status": "in_progress",
         "locations": locations,
-        "content": diffs(cwd, &changes),
+        "content": content,
         "rawInput": parsed,
     })
 }
@@ -141,12 +166,20 @@ pub(crate) fn of(cwd: &Path, window: Option<usize>, event: &AgentEvent) -> Optio
         AgentEvent::ToolStart { id, name, arguments } => start(cwd, id, name, arguments),
         AgentEvent::ToolEnd { id, ok, output, .. } => end(id, *ok, output),
         // The prompt the model was just charged for is what is in its context.
-        AgentEvent::ModelEnd { input_tokens, metrics, duration_ms, ok, .. } => json!({
-            "sessionUpdate": "usage_update",
-            "used": input_tokens,
-            "size": window?,
-            "_meta": { "elmee": { "request": metrics, "durationMs": duration_ms, "ok": ok } },
-        }),
+        AgentEvent::ModelEnd { input_tokens, metrics, duration_ms, ok, .. } => {
+            let mut elmee = json!({ "request": metrics, "durationMs": duration_ms, "ok": ok });
+            if let Some(cached) = metrics.as_ref().and_then(|m| m.cached_input_tokens)
+                && *input_tokens > 0
+            {
+                elmee["cacheHitPct"] = json!((cached * 100) / *input_tokens);
+            }
+            json!({
+                "sessionUpdate": "usage_update",
+                "used": input_tokens,
+                "size": window?,
+                "_meta": { "elmee": elmee },
+            })
+        }
         AgentEvent::ModelStart { .. } | AgentEvent::Compacting { .. } | AgentEvent::Compacted { .. } => {
             return None;
         }

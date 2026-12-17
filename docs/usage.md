@@ -27,13 +27,14 @@ selected model does not support.
 In the TUI this can be changed between turns with `/reasoning LEVEL`; ACP clients
 receive the same choice as the standard `thought_level` session option.
 
-Responses requests report cache-hit tokens, first text/tool timing,
-headers, total duration, attempts and the effective service tier in headless
-`model_end.metrics` records. Chat Completions reports cache-hit tokens too
-(`prompt_tokens_details.cached_tokens`) when the endpoint returns them. ACP
-includes the same observations under
-`_meta.elmee` in usage updates and the completed turn. Missing observations are
-omitted. Serialization/auth timings are local durations; the other timings are
+Responses requests report cache-hit tokens, passive rate-limit headers, first
+text/tool timing, headers, total duration, attempts and the effective service
+tier in headless `model_end.metrics` records. Chat Completions reports
+cache-hit tokens (`prompt_tokens_details.cached_tokens`) and passive rate-limit
+headers when the endpoint returns them. ACP includes the same observations
+(plus `cacheHitPct`) under `_meta.elmee` in usage updates and the completed
+turn, and the TUI `/usage` panel displays cumulative cache hit percentage and
+remaining quota when reported. Missing observations are omitted. Serialization/auth timings are local durations; the other timings are
 elapsed since the request began. Credentials and request content are excluded.
 
 Each conversation has its own routing/cache identity. Stored conversations keep

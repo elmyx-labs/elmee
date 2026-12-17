@@ -231,6 +231,10 @@ pub struct App {
     /// Tokens the session has spent, in and out, counted as requests end —
     /// kept here so asking does not have to wait for the agent to be free.
     pub tokens: (u64, u64),
+    /// Prompt tokens the provider served from cache across this session.
+    pub cached_input_tokens: u64,
+    /// Last passive rate-limit header reported by the provider, if any.
+    pub rate_limit: Option<(u64, Option<String>)>,
     /// Threshold the context is measured against; `None` when the agent
     /// never compacts, and the status line can only show a raw count.
     pub compact_chars: Option<usize>,
@@ -299,6 +303,8 @@ impl App {
             spinner: 0,
             started_at: None,
             tokens: (0, 0),
+            cached_input_tokens: 0,
+            rate_limit: None,
             context_chars: 0,
             compact_chars: None,
             window: None,
@@ -542,7 +548,7 @@ impl App {
         }
     }
 
-    fn apply_event(&mut self, event: AgentEvent) {
+    pub(super) fn apply_event(&mut self, event: AgentEvent) {
         match event {
             AgentEvent::Reasoning { text } => match self.cells.last_mut() {
                 Some(Cell::Reasoning { text: existing, done: false }) => existing.push_str(&text),
@@ -584,8 +590,16 @@ impl App {
                 0 => "context compacted".to_owned(),
                 kept => format!("context compacted · {kept} note(s) kept in project memory"),
             })),
-            AgentEvent::ModelEnd { input_tokens, output_tokens, .. } => {
+            AgentEvent::ModelEnd { input_tokens, output_tokens, metrics, .. } => {
                 self.tokens = (self.tokens.0 + input_tokens, self.tokens.1 + output_tokens);
+                if let Some(metrics) = metrics {
+                    if let Some(cached) = metrics.cached_input_tokens {
+                        self.cached_input_tokens += cached;
+                    }
+                    if let Some(remaining) = metrics.rate_limit_remaining {
+                        self.rate_limit = Some((remaining, metrics.rate_limit_reset));
+                    }
+                }
             }
             // How full the context is, as of the request just sent: the
             // figure moves while the turn runs, not only when it is over.
