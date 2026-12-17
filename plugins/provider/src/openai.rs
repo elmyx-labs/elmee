@@ -119,21 +119,34 @@ impl Provider for OpenAiCompatible {
 
         // Up to 5 wire-compatibility repairs on 400 (role alternation or
         // unsupported optional fields), learned only once a request succeeds.
+        let current_turn_start = messages
+            .iter()
+            .rposition(|message| {
+                matches!(message.role, Role::User)
+                    && message.origin == elmee_core::message::MessageOrigin::User
+            })
+            .unwrap_or(0);
         for _ in 0..6 {
-            let mut wire: Vec<Value> = messages.iter().map(wire_message).collect();
+            let mut wire: Vec<Value> = messages
+                .iter()
+                .enumerate()
+                .map(|(index, message)| wire_message(message, index > current_turn_start))
+                .collect();
             if compat.alternating_turns {
                 wire = alternating_turns(wire);
             }
-            if self.model.starts_with("anthropic/") {
+            if self.model.starts_with("anthropic/") || self.model.starts_with("claude-") {
                 apply_anthropic_cache_breakpoints(&mut wire);
             }
             let mut body = json!({
                 "model": self.model,
                 "messages": wire,
-                "tools": tools,
-                "tool_choice": "auto",
                 "stream": true,
             });
+            if !tools.is_empty() {
+                body["tools"] = json!(tools);
+                body["tool_choice"] = json!("auto");
+            }
             if !compat.drop_stream_options {
                 body["stream_options"] = json!({"include_usage": true});
             }
@@ -234,8 +247,10 @@ impl Provider for OpenAiCompatible {
 }
 
 /// The neutral `Message` projected to OpenAI Chat Completions, preserving
-/// `reasoning_content` on assistant turns for DeepSeek / Qwen / GLM models.
-fn wire_message(message: &Message) -> Value {
+/// `reasoning_content` on assistant turns within the active user turn so
+/// DeepSeek / Qwen / GLM models keep multi-step tool CoT without accumulating
+/// stale reasoning across older user turns.
+fn wire_message(message: &Message, include_thinking: bool) -> Value {
     let mut value = json!({"role": message.role});
     if message.images.is_empty() {
         if let Some(content) = &message.content {
@@ -251,7 +266,8 @@ fn wire_message(message: &Message) -> Value {
         );
         value["content"] = json!(parts);
     }
-    if matches!(message.role, Role::Assistant)
+    if include_thinking
+        && matches!(message.role, Role::Assistant)
         && let Some(thought) = message
             .thinking
             .iter()
@@ -301,16 +317,15 @@ fn apply_anthropic_cache_breakpoints(wire: &mut [Value]) {
 }
 
 /// Satisfy strict local GGUF/Mistral chat templates that reject consecutive
-/// `user` turns or a `user` turn immediately after a `tool` result.
+/// `system` or `user` turns, a `user` turn immediately after a `tool` result,
+/// or an `assistant` turn immediately after `system`.
 fn alternating_turns(wire: Vec<Value>) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::with_capacity(wire.len());
     for message in wire {
         let role = message["role"].as_str().unwrap_or_default();
-        if role == "user"
-            && let Some(prev) = out.last_mut()
-        {
-            match prev["role"].as_str() {
-                Some("user") => {
+        if let Some(prev) = out.last_mut() {
+            match (prev["role"].as_str(), role) {
+                (Some("system"), "system") | (Some("user"), "user") => {
                     if let (Some(a), Some(b)) = (
                         prev.get("content").and_then(Value::as_str),
                         message.get("content").and_then(Value::as_str),
@@ -318,10 +333,15 @@ fn alternating_turns(wire: Vec<Value>) -> Vec<Value> {
                         prev["content"] = json!(format!("{a}\n\n---\n\n{b}"));
                         continue;
                     }
+                    if role == "user" {
+                        out.push(json!({ "role": "assistant", "content": " " }));
+                    }
+                }
+                (Some("tool"), "user") => {
                     out.push(json!({ "role": "assistant", "content": " " }));
                 }
-                Some("tool") => {
-                    out.push(json!({ "role": "assistant", "content": " " }));
+                (Some("system"), "assistant") => {
+                    out.push(json!({ "role": "user", "content": "Continue." }));
                 }
                 _ => {}
             }
@@ -380,7 +400,7 @@ where
     let mut usage = None;
     let mut finish = None;
     let mut served_model = None;
-    super::read_events(response, |line| {
+    let stream_result = super::read_events(response, |line| {
         process_sse_line(
             line,
             &mut content,
@@ -392,7 +412,14 @@ where
             on_text,
         )
     })
-    .await?;
+    .await;
+    // Some local OpenAI-compatible servers close the SSE response cleanly right
+    // after emitting `finish_reason` without sending a trailing `data: [DONE]`.
+    if let Err(error) = stream_result
+        && finish.is_none()
+    {
+        return Err(error);
+    }
 
     crate::warn_model_substitution(requested_model, served_model.as_deref());
     let mut tool_calls: Vec<ToolCall> = calls
@@ -688,7 +715,7 @@ mod tests {
         message.origin = elmee_core::message::MessageOrigin::Background;
         message.event_id = Some("e1".into());
         message.tool_calls = vec![ToolCall::new("c1", "read", "{}")];
-        let value = wire_message(&message);
+        let value = wire_message(&message, true);
         assert_eq!(value["role"], "assistant");
         assert_eq!(value["content"], "hi");
         assert_eq!(value["tool_calls"][0]["type"], "function");
@@ -807,8 +834,9 @@ mod tests {
     fn reasoning_content_is_echoed_back_on_assistant_turns() {
         let mut msg = Message::assistant_text("answer");
         msg.thinking = vec![json!({ "type": "reasoning_content", "text": "chain of thought" })];
-        let wire = wire_message(&msg);
+        let wire = wire_message(&msg, true);
         assert_eq!(wire["reasoning_content"], "chain of thought");
+        assert!(wire_message(&msg, false).get("reasoning_content").is_none());
     }
 
     #[test]

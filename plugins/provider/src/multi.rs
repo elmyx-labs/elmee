@@ -71,12 +71,13 @@ impl Adapter {
 /// picker is prepared to wait.
 async fn listing(entry: &ProviderEntry, adapter: &Adapter) -> Result<Vec<crate::Model>> {
     tokio::time::timeout(CATALOGUE_WAIT, async {
-        if entry.listing == Listing::LmStudio {
+        if entry.listing == Listing::LmStudio && !no_lmstudio_listing(&entry.base_url) {
             match crate::lmstudio::list_models(&entry.base_url, entry.api_key.as_deref()).await {
                 // Other local servers (and older LM Studio builds) share port
                 // 1234 without implementing LM Studio's native listing; a 404
-                // means the endpoint does not exist there, so fall back to /models.
-                Err(Error::Refused { status: 404, .. }) => {}
+                // means the endpoint does not exist there, so remember it and
+                // fall back to /models.
+                Err(Error::Refused { status: 404, .. }) => mark_no_lmstudio_listing(&entry.base_url),
                 result => return result,
             }
         }
@@ -84,6 +85,20 @@ async fn listing(entry: &ProviderEntry, adapter: &Adapter) -> Result<Vec<crate::
     })
     .await
     .unwrap_or_else(|_| Err(Error::Http(format!("no answer in {}s", CATALOGUE_WAIT.as_secs()))))
+}
+
+fn lmstudio_404s() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
+fn no_lmstudio_listing(base_url: &str) -> bool {
+    lmstudio_404s().lock().unwrap().contains(base_url)
+}
+
+fn mark_no_lmstudio_listing(base_url: &str) {
+    lmstudio_404s().lock().unwrap().insert(base_url.to_owned());
 }
 
 pub struct MultiProvider {
@@ -167,11 +182,24 @@ impl MultiProvider {
     /// millisecond; one that does not answer leaves what was known.
     pub async fn learn_window(&self) {
         let entry = &self.entries[self.active];
-        if entry.listing != Listing::LmStudio {
+        if entry.listing == Listing::LmStudio {
+            if no_lmstudio_listing(&entry.base_url) {
+                return;
+            }
+            if let Ok(models) = listing(entry, &self.adapters[self.active]).await {
+                self.heard(&entry.name, &models);
+            }
             return;
         }
-        if let Ok(models) = listing(entry, &self.adapters[self.active]).await {
-            self.heard(&entry.name, &models);
+        let is_ollama = entry.base_url.contains(":11434/")
+            || entry.base_url.ends_with(":11434")
+            || (entry.name == "ollama" && std::env::var_os("ELMEE_BASE_URL").is_none());
+        if is_ollama
+            && let Some(bare) = self.spec.split_once('/').map(|(_, model)| model)
+            && let Some(window) =
+                crate::ollama::loaded_context_window(&crate::http_client(), &entry.base_url, bare).await
+        {
+            self.served.borrow_mut().insert(self.spec.clone(), window);
         }
     }
 
@@ -249,6 +277,12 @@ impl Provider for MultiProvider {
         on_text: &mut (dyn for<'chunk> FnMut(Chunk<'chunk>) + Send),
     ) -> Result<AssistantTurn> {
         const ATTEMPTS: usize = 3;
+        if !self.fallbacks.is_empty() && is_cooled_down(&self.spec) {
+            let reason = Error::Provider(format!("{} is in failover cooldown", self.spec));
+            if let Some(turn) = self.try_fallbacks(messages, tools, on_text, &reason).await? {
+                return Ok(turn);
+            }
+        }
         let started = std::time::Instant::now();
         let mut first_text = None;
         for attempt in 0..ATTEMPTS {

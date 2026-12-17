@@ -98,26 +98,43 @@ impl Provider for Responses {
         on_text: &mut (dyn for<'chunk> FnMut(Chunk<'chunk>) + Send),
     ) -> Result<AssistantTurn> {
         let started = Instant::now();
-        let mut body = request_body(&self.model, messages, tools, self.reasoning_effort);
-        // One key per conversation routes its requests to the cache that
-        // already holds its prefix.
-        body["prompt_cache_key"] = json!(self.context.key());
-        let encoding = Instant::now();
-        let encoded = serde_json::to_vec(&body)?;
-        let mut metrics =
-            RequestMetrics { attempts: 1, serialize_ms: Some(elapsed(encoding)), ..Default::default() };
-        let auth_started = Instant::now();
-        let request = self.authorize(self.client.post(format!("{}/responses", self.base_url))).await?;
-        metrics.auth_ms = Some(elapsed(auth_started));
-        let (response, _) = super::accepted(
-            request.header("content-type", "application/json").body(encoded).send().await.or_http()?,
-        )
-        .await?;
-        let headers = response.headers().clone();
-        metrics.headers_ms = Some(elapsed(started));
-        let mut turn = read_stream_at(response, &self.model, on_text, started, metrics).await?;
-        crate::attach_quota(&mut turn.metrics, &headers);
-        Ok(turn)
+        let mut include_reasoning = self.reasoning_effort != Some(ReasoningEffort::None);
+        for attempt in 0..2 {
+            let mut body =
+                request_body(&self.model, messages, tools, self.reasoning_effort, include_reasoning);
+            // One key per conversation routes its requests to the cache that
+            // already holds its prefix.
+            body["prompt_cache_key"] = json!(self.context.key());
+            let encoding = Instant::now();
+            let encoded = serde_json::to_vec(&body)?;
+            let mut metrics =
+                RequestMetrics { attempts: 1, serialize_ms: Some(elapsed(encoding)), ..Default::default() };
+            let auth_started = Instant::now();
+            let request = self.authorize(self.client.post(format!("{}/responses", self.base_url))).await?;
+            metrics.auth_ms = Some(elapsed(auth_started));
+            let response = match super::accepted(
+                request.header("content-type", "application/json").body(encoded).send().await.or_http()?,
+            )
+            .await
+            {
+                Ok((response, _)) => response,
+                Err(crate::Error::Refused { status: 400, body, .. })
+                    if attempt == 0
+                        && include_reasoning
+                        && body.to_ascii_lowercase().contains("reasoning") =>
+                {
+                    include_reasoning = false;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let headers = response.headers().clone();
+            metrics.headers_ms = Some(elapsed(started));
+            let mut turn = read_stream_at(response, &self.model, on_text, started, metrics).await?;
+            crate::attach_quota(&mut turn.metrics, &headers);
+            return Ok(turn);
+        }
+        unreachable!("the retry loop always returns")
     }
 
     fn set_model(&mut self, model: String) {
@@ -157,6 +174,7 @@ fn request_body(
     messages: &[Message],
     tools: &[Value],
     reasoning_effort: Option<ReasoningEffort>,
+    include_reasoning: bool,
 ) -> Value {
     let (instructions, input) = split_instructions(messages);
     let mut body = json!({
@@ -169,19 +187,21 @@ fn request_body(
         // Nothing is left on the server: the session file is the record,
         // and a stored response would be a second one nobody prunes.
         "store": false,
+        "stream": true,
+    });
+    if include_reasoning {
         // We manage history ourselves. With stateless Responses requests,
         // the encrypted item is what lets the next request faithfully
         // replay reasoning instead of sending only its visible summary.
-        "include": ["reasoning.encrypted_content"],
-        "stream": true,
+        body["include"] = json!(["reasoning.encrypted_content"]);
         // Asking for the summary is what makes reasoning visible: the model
         // thinks either way, but without this the API streams none of it
         // and a person watching a thinking model sees a spinner and an
         // empty screen for however long it takes.
-        "reasoning": {"summary": "auto"},
-    });
-    if let Some(effort) = reasoning_effort {
-        body["reasoning"]["effort"] = json!(effort.as_str());
+        body["reasoning"] = json!({"summary": "auto"});
+        if let Some(effort) = reasoning_effort {
+            body["reasoning"]["effort"] = json!(effort.as_str());
+        }
     }
     body
 }
@@ -563,17 +583,19 @@ mod tests {
 
     #[test]
     fn stateless_requests_ask_for_replayable_reasoning() {
-        let body = request_body("model", &[Message::user("hello")], &[], None);
+        let body = request_body("model", &[Message::user("hello")], &[], None, true);
         assert_eq!(body["store"], false);
         assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
     }
 
     #[test]
     fn reasoning_effort_is_optional_and_keeps_the_summary() {
-        let automatic = request_body("model", &[], &[], None);
+        let automatic = request_body("model", &[], &[], None, true);
         assert!(automatic["reasoning"].get("effort").is_none());
-        let high = request_body("model", &[], &[], Some(ReasoningEffort::High));
+        let high = request_body("model", &[], &[], Some(ReasoningEffort::High), true);
         assert_eq!(high["reasoning"], json!({"summary": "auto", "effort": "high"}));
+        let off = request_body("model", &[], &[], Some(ReasoningEffort::None), false);
+        assert!(off.get("reasoning").is_none() && off.get("include").is_none());
     }
 
     #[test]

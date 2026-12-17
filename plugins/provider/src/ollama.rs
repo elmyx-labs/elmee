@@ -5,9 +5,7 @@
 //! `num_ctx`. Calling `/api/chat` with `"truncate": false` turns that silent
 //! loss into an explicit overflow error so elmee's compaction loop can react.
 
-use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::sync::Mutex;
 
 use reqwest::Client;
 use serde::Deserialize;
@@ -23,38 +21,48 @@ fn server_root(base_url: &str) -> &str {
     base_url.trim_end_matches('/').trim_end_matches("/v1")
 }
 
-type ContextCache = Mutex<HashMap<(String, String), Option<usize>>>;
-
-/// Query `/api/show` once per `(server, model)` to learn its configured context
-/// length so `options.num_ctx` matches what the model supports.
-pub(crate) async fn context_window(client: &Client, base_url: &str, model: &str) -> Option<usize> {
-    static CACHE: std::sync::OnceLock<ContextCache> = std::sync::OnceLock::new();
-    let key = (server_root(base_url).to_owned(), model.to_owned());
-    if let Some(cached) = CACHE.get_or_init(Default::default).lock().unwrap().get(&key).copied() {
-        return cached;
+/// Query Ollama's `/api/ps` for the currently loaded `context_length` of
+/// `model`, falling back to explicit `num_ctx` declared in `/api/show`'s
+/// `parameters`. Deliberately ignores the architectural max
+/// `model_info.<arch>.context_length` (128k–1M) so elmee learns what Ollama
+/// actually loaded rather than triggering VRAM OOM.
+pub(crate) async fn loaded_context_window(client: &Client, base_url: &str, model: &str) -> Option<usize> {
+    let root = server_root(base_url);
+    if let Ok(response) = client.get(format!("{root}/api/ps")).send().await
+        && response.status().is_success()
+        && let Ok(text) = response.text().await
+        && let Ok(body) = serde_json::from_str::<Value>(&text)
+        && let Some(window) = ps_context_window(&body, model)
+    {
+        return Some(window);
     }
-    let url = format!("{}/api/show", key.0);
-    let found = async {
-        let response = client.post(url).json(&json!({ "model": model })).send().await.ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        let body: Value = serde_json::from_str(&response.text().await.ok()?).ok()?;
-        show_context_window(&body)
+    let response =
+        client.post(format!("{root}/api/show")).json(&json!({ "model": model })).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
     }
-    .await;
-    CACHE.get_or_init(Default::default).lock().unwrap().insert(key, found);
-    found
+    let body: Value = serde_json::from_str(&response.text().await.ok()?).ok()?;
+    show_parameter_num_ctx(&body)
 }
 
-fn show_context_window(body: &Value) -> Option<usize> {
-    body.get("model_info")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .find(|(key, _)| key.ends_with(".context_length"))
-        .and_then(|(_, value)| value.as_u64())
-        .map(|tokens| tokens as usize)
+fn ps_context_window(body: &Value, model: &str) -> Option<usize> {
+    let models = body.get("models")?.as_array()?;
+    let normalize = |name: &str| name.strip_suffix(":latest").unwrap_or(name).to_owned();
+    let wanted = normalize(model);
+    models.iter().find_map(|entry| {
+        let name = entry.get("name").or_else(|| entry.get("model")).and_then(Value::as_str)?;
+        (normalize(name) == wanted)
+            .then(|| entry.get("context_length").and_then(Value::as_u64).map(|tokens| tokens as usize))
+            .flatten()
+    })
+}
+
+fn show_parameter_num_ctx(body: &Value) -> Option<usize> {
+    let params = body.get("parameters")?.as_str()?;
+    params.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        (parts.next()? == "num_ctx").then(|| parts.next()?.parse().ok()).flatten()
+    })
 }
 
 pub(crate) struct Request<'a> {
@@ -75,7 +83,19 @@ pub(crate) async fn complete(
     on_text: &mut (dyn for<'chunk> FnMut(Chunk<'chunk>) + Send),
 ) -> Result<AssistantTurn> {
     let url = format!("{}/api/chat", server_root(req.base_url));
-    let wire: Vec<Value> = req.messages.iter().map(wire_message).collect();
+    let current_turn_start = req
+        .messages
+        .iter()
+        .rposition(|message| {
+            matches!(message.role, Role::User) && message.origin == elmee_core::message::MessageOrigin::User
+        })
+        .unwrap_or(0);
+    let wire: Vec<Value> = req
+        .messages
+        .iter()
+        .enumerate()
+        .map(|(index, message)| wire_message(message, index > current_turn_start))
+        .collect();
     let mut body = json!({
         "model": req.model,
         "messages": wire,
@@ -87,9 +107,6 @@ pub(crate) async fn complete(
     }
     if let Some(effort) = req.reasoning_effort {
         body["think"] = json!(effort != ReasoningEffort::None);
-    }
-    if let Some(window) = context_window(client, req.base_url, req.model).await {
-        body["options"] = json!({ "num_ctx": window });
     }
     let mut request = client.post(url).json(&body);
     if let Some(key) = req.api_key {
@@ -188,7 +205,7 @@ pub(crate) async fn complete(
     })
 }
 
-fn wire_message(message: &Message) -> Value {
+fn wire_message(message: &Message, include_thinking: bool) -> Value {
     let mut value = json!({
         "role": message.role,
         "content": message.content.as_deref().unwrap_or_default(),
@@ -197,11 +214,12 @@ fn wire_message(message: &Message) -> Value {
         value["images"] = json!(message.images.iter().map(|image| &image.data).collect::<Vec<_>>());
     }
     if matches!(message.role, Role::Assistant) {
-        if let Some(thought) = message
-            .thinking
-            .iter()
-            .find(|item| item.get("type").and_then(Value::as_str) == Some("reasoning_content"))
-            .and_then(|item| item.get("text").and_then(Value::as_str))
+        if include_thinking
+            && let Some(thought) = message
+                .thinking
+                .iter()
+                .find(|item| item.get("type").and_then(Value::as_str) == Some("reasoning_content"))
+                .and_then(|item| item.get("text").and_then(Value::as_str))
         {
             value["thinking"] = json!(thought);
         }
@@ -258,13 +276,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn show_extracts_model_context_length() {
-        let body = json!({
-            "model_info": {
-                "general.architecture": "qwen2",
-                "qwen2.context_length": 32768
-            }
-        });
-        assert_eq!(show_context_window(&body), Some(32768));
+    fn ollama_reads_loaded_context_from_ps_and_parameters() {
+        let ps = json!({ "models": [{ "name": "qwen3:latest", "context_length": 32768 }] });
+        assert_eq!(ps_context_window(&ps, "qwen3"), Some(32768));
+        let show = json!({ "parameters": "temperature 0.7\nnum_ctx 16384\n" });
+        assert_eq!(show_parameter_num_ctx(&show), Some(16384));
     }
 }
