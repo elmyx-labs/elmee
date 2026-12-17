@@ -346,7 +346,7 @@ fn help_text(app: &App) -> String {
          Keys: Enter send · Shift+Enter newline (Ctrl+J too) · Up/Down (Ctrl+P/N) history · Ctrl+R search history\n\
          Ctrl+G edit draft in $VISUAL/$EDITOR · Ctrl+Z undo · Alt+←/→/Backspace/D word edit · Ctrl+V paste image\n\
          Esc closes a report like this one · /clear scrolls the screen away · /diff opens git diff\n\
-         Tab complete /command or @file · Ctrl+O scrollable tool output (←/→ prev/next · g/G top/end · y copy)\n\
+         Tab complete /command or @file · Ctrl+O scrollable tool output (←/→ prev/next · / search · g/G top/end · y copy)\n\
          At the prompt: Ctrl+Delete clears the draft, Esc twice stops the turn\n\
          without clearing the draft, and Ctrl+C twice quits elmee.\n\
          /rewind goes back to before a prompt — the conversation, the files as\n\

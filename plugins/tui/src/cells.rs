@@ -87,7 +87,20 @@ pub(super) fn hanging(line: Line, width: usize) -> Vec<Line> {
         .collect()
 }
 
+/// Completed reasoning longer than this folds in scrollback and opens via Ctrl+O.
+pub(super) const REASONING_FOLD_LINES: usize = 6;
+
 pub(super) fn cell_lines(cell: &Cell, spinner: usize, cwd: &Path, width: usize) -> Vec<Line> {
+    cell_lines_with_tail(cell, spinner, cwd, width, None)
+}
+
+pub(super) fn cell_lines_with_tail(
+    cell: &Cell,
+    spinner: usize,
+    cwd: &Path,
+    width: usize,
+    live_tail: Option<&[String]>,
+) -> Vec<Line> {
     match cell {
         Cell::User(text) => text
             .lines()
@@ -109,10 +122,14 @@ pub(super) fn cell_lines(cell: &Cell, spinner: usize, cwd: &Path, width: usize) 
                 }));
                 Line::from(spans)
             };
-            let kept: Vec<&str> = match done {
-                true => text.lines().filter(|line| !line.trim().is_empty()).collect(),
-                // The tail while it streams, and the whole of it once it stops.
-                false => text.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect(),
+            let all_non_empty: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+            let (kept, folded): (Vec<&str>, usize) = match done {
+                true if all_non_empty.len() > REASONING_FOLD_LINES => {
+                    (all_non_empty[..2].to_vec(), all_non_empty.len() - 2)
+                }
+                true => (all_non_empty, 0),
+                // The tail while it streams, and folded once it stops if long.
+                false => (text.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect(), 0),
             };
             let mut rendered = Vec::new();
             for line in kept {
@@ -122,10 +139,16 @@ pub(super) fn cell_lines(cell: &Cell, spinner: usize, cwd: &Path, width: usize) 
                 let readable = line.replace("****", "**\n**");
                 rendered.extend(super::markdown::render(&readable).into_iter().map(&thought));
             }
+            if folded > 0 {
+                rendered.push(Line::from(Span::styled(
+                    format!("  │ … {folded} more lines of reasoning · Ctrl+O"),
+                    Style::default().fg(t().muted).add_modifier(Modifier::ITALIC),
+                )));
+            }
             rendered
         }
         Cell::Tool { name, arguments, output, ok, .. } => {
-            tool_lines(name, arguments, output.as_deref(), *ok, spinner, cwd, width)
+            tool_lines(name, arguments, output.as_deref(), *ok, spinner, cwd, width, live_tail)
         }
         // `$` rather than a tool's tick: nobody asked the model for this and
         // the model is never told about it.
@@ -187,6 +210,7 @@ pub(super) fn reply(lines: Vec<Line>) -> Vec<Line> {
 /// what it printed is a keypress away. A failure is the exception — one you
 /// cannot see is one you cannot act on — and for a command the reason is at
 /// the end of what it wrote, so that is the end shown.
+#[allow(clippy::too_many_arguments)]
 fn tool_lines(
     name: &str,
     arguments: &str,
@@ -195,6 +219,7 @@ fn tool_lines(
     spinner: usize,
     cwd: &Path,
     width: usize,
+    live_tail: Option<&[String]>,
 ) -> Vec<Line> {
     let exit = output.and_then(elmee_core::text::exit_status);
     let failed = output.is_some() && (!ok || exit.is_some_and(|code| code != 0));
@@ -229,6 +254,18 @@ fn tool_lines(
         Span::styled(note, Style::default().fg(t().muted)),
     ])];
     if !failed {
+        if output.is_none()
+            && let Some(tail) = live_tail
+        {
+            let muted = Style::default().fg(t().muted);
+            let max_body = width.saturating_sub(4).max(8);
+            for line in tail {
+                lines.push(Line::from(vec![
+                    gutter(),
+                    Span::styled(super::render::fit(line, max_body), muted),
+                ]));
+            }
+        }
         // An edit is the one result worth reading where it happened: what
         // changed is the work, and a count of lines does not say what it was.
         if matches!(name, "apply_patch" | "edit_batch") && output.is_some() {
@@ -437,9 +474,10 @@ fn patch_body(name: &str, arguments: &str) -> Option<String> {
             let mut lines = Vec::new();
             for edit in edits {
                 let path = edit.get("path")?.as_str()?;
-                lines.push(format!("*** Update File: {path}"));
                 let old = edit.get("old").and_then(|field| field.as_str()).unwrap_or_default();
                 let new = edit.get("new").and_then(|field| field.as_str()).unwrap_or_default();
+                let header = if old.is_empty() { "Add File" } else { "Update File" };
+                lines.push(format!("*** {header}: {path}"));
                 let (prefix, old_mid, new_mid, suffix) = minimal_line_diff(old, new);
                 if let Some(context) = prefix.last() {
                     lines.push(format!(" {context}"));
@@ -745,5 +783,29 @@ mod tests {
         let lines = row("edit_batch", args, Some("Applied"), true);
         assert_eq!(lines[0], "✔ edit_batch src/lib.rs +1 −1");
         assert_eq!(lines[1..], ["  │  fn b() {", "  │ -    old_call();", "  │ +    new_call();", "  │  }"]);
+    }
+
+    #[test]
+    fn long_completed_reasoning_folds_and_running_exec_shows_live_tail() {
+        let long_thought = (1..=10).map(|i| format!("step {i}")).collect::<Vec<_>>().join("\n");
+        let reasoning = Cell::Reasoning { text: long_thought, done: true };
+        let lines = cell_lines(&reasoning, 0, Path::new("/project"), 80);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].text(), "✻ step 1");
+        assert_eq!(lines[1].text(), "✻ step 2");
+        assert!(lines[2].text().contains("8 more lines of reasoning · Ctrl+O"));
+
+        let running = Cell::Tool {
+            id: "call-1".into(),
+            name: "exec".into(),
+            arguments: serde_json::json!({ "command": "cargo test" }).to_string(),
+            output: None,
+            ok: true,
+        };
+        let tail = vec!["Compiling core".into(), "Running tests".into()];
+        let rendered = cell_lines_with_tail(&running, 0, Path::new("/project"), 80, Some(&tail));
+        assert_eq!(rendered.len(), 3);
+        assert_eq!(rendered[1].text(), "  │ Compiling core");
+        assert_eq!(rendered[2].text(), "  │ Running tests");
     }
 }

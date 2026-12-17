@@ -228,6 +228,16 @@ fn preview(app: &App, width: usize, budget: usize) -> Vec<Line> {
             Cell::Assistant { text, flushed, .. } => {
                 (cells::streaming_tail(text, *flushed, budget + 4), *flushed > 0)
             }
+            Cell::Tool { id, output: None, .. } => (
+                cells::cell_lines_with_tail(
+                    cell,
+                    app.spinner,
+                    &app.cwd,
+                    width,
+                    app.live_tails.get(id).map(Vec::as_slice),
+                ),
+                false,
+            ),
             _ => (cells::cell_lines(cell, app.spinner, &app.cwd, width), false),
         };
         let mut rows_for_cell: Vec<Line> = Vec::new();

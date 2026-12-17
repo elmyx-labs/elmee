@@ -427,6 +427,9 @@ async fn event_loop(
             }
             _ = tick.tick(), if app.busy || app.has_running_tasks() => {
                 app.spinner = app.spinner.wrapping_add(1);
+                if app.busy && app.spinner.is_multiple_of(2) {
+                    app.refresh_live_tails();
+                }
                 dirty = true;
             }
             _ = async {
@@ -798,7 +801,12 @@ fn paste(app: &mut App, text: &str) {
         }
         keymap::Mode::Editing { searching: true, .. } => app.editor.paste_search(text),
         keymap::Mode::Editing { .. } => app.editor.insert_str(text),
-        keymap::Mode::Panel | keymap::Mode::Dialog { typing: false } => {}
+        keymap::Mode::Panel { searching: true } => {
+            if let Some(panel) = &mut app.panel {
+                panel.query.push_str(text);
+            }
+        }
+        keymap::Mode::Panel { searching: false } | keymap::Mode::Dialog { typing: false } => {}
     }
 }
 fn files_outcome(listing: std::io::Result<std::process::Output>) -> Out {

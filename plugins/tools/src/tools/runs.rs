@@ -115,6 +115,42 @@ pub fn list(cwd: &Path) -> Vec<Run> {
     list_in(&directory(cwd)).into_iter().filter(|run| !abandoned.contains(&run.id)).collect()
 }
 
+/// Last `max_lines` non-empty lines from the newest active run matching `command`,
+/// read directly from its growing `.log` file so interactive frontends can show
+/// live progress without altering the core tool contract.
+pub fn active_tail(cwd: &Path, command: &str, max_lines: usize) -> Vec<String> {
+    if max_lines == 0 {
+        return Vec::new();
+    }
+    let Some(run) = list(cwd).into_iter().rev().find(|run| run.command == command) else {
+        return Vec::new();
+    };
+    let Ok(mut file) = fs::File::open(log_path(cwd, &run.id)) else {
+        return Vec::new();
+    };
+    let len = file.metadata().map_or(0, |meta| meta.len());
+    let start = len.saturating_sub(4096);
+    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let slice =
+        if start > 0 { text.split_once('\n').map_or(text.as_ref(), |(_, rest)| rest) } else { text.as_ref() };
+    let mut tail: Vec<String> = slice
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(max_lines)
+        .map(str::to_owned)
+        .collect();
+    tail.reverse();
+    tail
+}
+
 /// Runs ended because whoever was waiting on them stopped waiting. They are
 /// nobody's any more: not listed, and not reported when they exit.
 static ABANDONED: LazyLock<Mutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);

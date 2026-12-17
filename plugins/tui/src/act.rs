@@ -205,6 +205,44 @@ fn while_editing(app: &mut App, worker: &Handle, mode: Mode, intent: Intent, key
         }
         Intent::PanelPrev => app.step_tool_output(-1),
         Intent::PanelNext => app.step_tool_output(1),
+        Intent::PanelSearchStart => {
+            if let Some(panel) = &mut app.panel {
+                panel.searching = true;
+                panel.query.clear();
+            }
+        }
+        Intent::PanelSearchType(character) => {
+            if let Some(panel) = &mut app.panel {
+                panel.query.push(character);
+            }
+        }
+        Intent::PanelSearchErase => {
+            if let Some(panel) = &mut app.panel {
+                panel.query.pop();
+            }
+        }
+        Intent::PanelSearchAccept => {
+            if let Some(panel) = &mut app.panel {
+                panel.searching = false;
+                panel.jump_first_match();
+            }
+        }
+        Intent::PanelSearchCancel => {
+            if let Some(panel) = &mut app.panel {
+                panel.searching = false;
+                panel.query.clear();
+            }
+        }
+        Intent::PanelMatchNext => {
+            if let Some(panel) = &app.panel {
+                panel.jump_match(true);
+            }
+        }
+        Intent::PanelMatchPrev => {
+            if let Some(panel) = &app.panel {
+                panel.jump_match(false);
+            }
+        }
         Intent::PanelCopy => {
             if let Some(body) = app.panel.as_ref().map(|panel| panel.body.clone()) {
                 let report = worker.report.clone();

@@ -97,6 +97,11 @@ pub fn runs(cwd: &Path) -> String {
     elmee_plugin_tools::runs::summary(cwd)
 }
 
+/// Last `max_lines` non-empty lines from an active `exec` run's log file.
+pub fn active_run_tail(cwd: &Path, command: &str, max_lines: usize) -> Vec<String> {
+    elmee_plugin_tools::runs::active_tail(cwd, command, max_lines)
+}
+
 impl Driver {
     /// Continue in another conversation: the one at `path`, or one that is
     /// kept nowhere.

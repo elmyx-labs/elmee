@@ -24,7 +24,9 @@ pub enum Mode {
     },
     Picker,
     /// A report owns navigation while it is open in the live area.
-    Panel,
+    Panel {
+        searching: bool,
+    },
     Editing {
         menu_open: bool,
         searching: bool,
@@ -80,6 +82,13 @@ pub enum Intent {
     PanelPrev,
     PanelNext,
     PanelCopy,
+    PanelSearchStart,
+    PanelSearchType(char),
+    PanelSearchErase,
+    PanelSearchAccept,
+    PanelSearchCancel,
+    PanelMatchNext,
+    PanelMatchPrev,
     PanelClose,
     MenuUp,
     MenuDown,
@@ -96,7 +105,7 @@ pub fn mode(app: &App) -> Mode {
     match (&app.dialog, &app.picker, &app.panel) {
         (Some(dialog), _, _) => Mode::Dialog { typing: dialog.typing },
         (None, Some(_), _) => Mode::Picker,
-        (None, None, Some(_)) => Mode::Panel,
+        (None, None, Some(panel)) => Mode::Panel { searching: panel.searching },
         (None, None, None) => {
             Mode::Editing { menu_open: app.menu_open(), searching: app.editor.search_state().is_some() }
         }
@@ -119,7 +128,15 @@ pub fn resolve(mode: Mode, key: KeyEvent) -> Intent {
             (false, KeyCode::Char(' ')) => Intent::DialogToggle,
             (false, _) => Intent::Ignore,
         },
-        Mode::Panel => match key.code {
+        Mode::Panel { searching: true } => match key.code {
+            KeyCode::Enter => Intent::PanelSearchAccept,
+            KeyCode::Esc => Intent::PanelSearchCancel,
+            KeyCode::Char('c') if control => Intent::PanelSearchCancel,
+            KeyCode::Backspace => Intent::PanelSearchErase,
+            KeyCode::Char(character) if !control && !alt => Intent::PanelSearchType(character),
+            _ => Intent::Ignore,
+        },
+        Mode::Panel { searching: false } => match key.code {
             KeyCode::Char('c' | 'o') if control => Intent::PanelClose,
             KeyCode::Char('u') if control => Intent::PanelHalfUp,
             KeyCode::Char('d') if control => Intent::PanelHalfDown,
@@ -131,6 +148,9 @@ pub fn resolve(mode: Mode, key: KeyEvent) -> Intent {
             KeyCode::End | KeyCode::Char('G') => Intent::PanelBottom,
             KeyCode::Left | KeyCode::Char('[' | 'h') => Intent::PanelPrev,
             KeyCode::Right | KeyCode::Char(']' | 'l') => Intent::PanelNext,
+            KeyCode::Char('/') => Intent::PanelSearchStart,
+            KeyCode::Char('n') => Intent::PanelMatchNext,
+            KeyCode::Char('N') => Intent::PanelMatchPrev,
             KeyCode::Char('y') => Intent::PanelCopy,
             KeyCode::Esc | KeyCode::Char('q') => Intent::PanelClose,
             _ => Intent::Ignore,
@@ -194,7 +214,8 @@ pub fn hints(mode: Mode) -> &'static str {
         Mode::Dialog { typing: true } => "Enter confirm · Esc cancel",
         Mode::Dialog { typing: false } => "↑↓ move · Space toggle · Enter confirm · Esc cancel",
         Mode::Picker => "type to filter · ↑↓ move · Enter choose · Esc cancel",
-        Mode::Panel => "↑↓ PgUp/PgDn g/G scroll · Esc close",
+        Mode::Panel { searching: true } => "type to search · Enter jump · Esc clear",
+        Mode::Panel { searching: false } => "↑↓ PgUp/PgDn g/G scroll · Esc close",
         Mode::Editing { searching: true, .. } => "↑↓ move · Enter accept · Esc cancel",
         Mode::Editing { menu_open: true, .. } => "Tab completes · ↑↓ choose · Enter sends the line",
         Mode::Editing { .. } => {

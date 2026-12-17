@@ -225,8 +225,14 @@ pub struct Panel {
     pub body: String,
     /// A tool's output or git diff, whose diff lines are coloured; a report is plain text.
     pub tool: bool,
-    /// Position among the session's non-empty tool results when browsing via Ctrl+O.
+    /// Position among the session's non-empty tool/reasoning entries when browsing via Ctrl+O.
     pub tool_index: Option<usize>,
+    /// Whether `/` search input is currently focused inside the panel.
+    pub searching: bool,
+    /// Active case-insensitive search query inside the panel (`n`/`N` step through matches).
+    pub query: String,
+    /// Wrapped line indices matching `query`, updated when the panel renders.
+    pub matches: RefCell<Vec<usize>>,
     /// Where the view starts and how much of it one screen holds. A key can
     /// only ask to move; drawing settles what that meant, because the room a
     /// panel gets is decided by the layout and by nothing else.
@@ -241,6 +247,9 @@ impl Panel {
             body: body.into(),
             tool: false,
             tool_index: None,
+            searching: false,
+            query: String::new(),
+            matches: RefCell::new(Vec::new()),
             offset: 0.into(),
             page: 1.into(),
         }
@@ -248,6 +257,32 @@ impl Panel {
 
     pub fn scroll(&self, delta: isize) {
         self.offset.set(self.offset.get().saturating_add_signed(delta));
+    }
+
+    /// Jump to the next (or previous) wrapped row matching `query`, wrapping around.
+    pub fn jump_match(&self, forward: bool) {
+        let matches = self.matches.borrow();
+        if matches.is_empty() {
+            return;
+        }
+        let current = self.offset.get();
+        let target = if forward {
+            matches.iter().copied().find(|&row| row > current).unwrap_or(matches[0])
+        } else {
+            matches.iter().rev().copied().find(|&row| row < current).unwrap_or(*matches.last().unwrap())
+        };
+        self.offset.set(target);
+    }
+
+    /// Jump to the first match at or after the current offset when committing a search.
+    pub fn jump_first_match(&self) {
+        let matches = self.matches.borrow();
+        if matches.is_empty() {
+            return;
+        }
+        let current = self.offset.get();
+        let target = matches.iter().copied().find(|&row| row >= current).unwrap_or(matches[0]);
+        self.offset.set(target);
     }
 }
 
@@ -311,6 +346,8 @@ pub struct App {
     pub persist: bool,
     /// An open report. Esc closes it.
     pub panel: Option<Panel>,
+    /// Live tail lines for running `exec` tool calls, keyed by tool call id.
+    pub live_tails: std::collections::HashMap<String, Vec<String>>,
     pub confirmation: Option<(Confirm, Instant)>,
     pub should_quit: bool,
     /// Set by Ctrl+G to suspend the TUI and edit the draft in `$VISUAL`/`$EDITOR`.
@@ -367,6 +404,7 @@ impl App {
             cwd,
             persist,
             panel: None,
+            live_tails: std::collections::HashMap::new(),
             confirmation: None,
             should_quit: false,
             open_external_editor: false,
@@ -405,6 +443,7 @@ impl App {
             Out::Done { error, aborted } => {
                 self.busy = false;
                 self.compacting = false;
+                self.live_tails.clear();
                 self.started_at = None;
                 self.clear_stop_confirmation();
                 self.finish_streams();
@@ -632,11 +671,12 @@ impl App {
                     .or_else(|| {
                         self.cells.iter().rposition(|cell| matches!(cell, Cell::Tool { output: None, .. }))
                     });
-                if let Some(Cell::Tool { output: slot @ None, ok, .. }) =
+                if let Some(Cell::Tool { id: done_id, output: slot @ None, ok, .. }) =
                     index.and_then(|at| self.cells.get_mut(at))
                 {
                     *ok = succeeded;
                     *slot = Some(output);
+                    self.live_tails.remove(done_id);
                 }
             }
             // Said rather than asked: this happens mid-turn, with nobody to
@@ -699,22 +739,49 @@ impl App {
         }
     }
 
-    /// Non-empty completed tool outputs in chronological order, for `Ctrl+O` browsing.
-    fn tool_outputs(&self) -> Vec<(String, String)> {
+    /// Refresh live tail previews for any currently running `exec` calls from
+    /// their active `.log` files.
+    pub fn refresh_live_tails(&mut self) {
+        let mut active_ids = Vec::new();
+        for cell in &self.cells {
+            let Cell::Tool { id, name, arguments, output: None, .. } = cell else { continue };
+            if name != "exec" {
+                continue;
+            }
+            active_ids.push(id.clone());
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments)
+                && let Some(command) = value.get("command").and_then(|field| field.as_str())
+            {
+                let tail = elmee_host::session::active_run_tail(&self.cwd, command, 4);
+                if !tail.is_empty() {
+                    self.live_tails.insert(id.clone(), tail);
+                }
+            }
+        }
+        self.live_tails.retain(|id, _| active_ids.contains(id));
+    }
+
+    /// Non-empty completed tool outputs and folded long reasoning blocks in
+    /// chronological order, for `Ctrl+O` browsing.
+    fn tool_outputs(&self) -> Vec<(String, String, bool)> {
         self.cells
             .iter()
-            .filter_map(|cell| {
-                let Cell::Tool { name, arguments, output: Some(output), ok, .. } = cell else { return None };
-                let body = super::cells::tool_body(name, arguments, output, *ok);
-                if body.trim().is_empty() {
-                    return None;
+            .filter_map(|cell| match cell {
+                Cell::Tool { name, arguments, output: Some(output), ok, .. } => {
+                    let body = super::cells::tool_body(name, arguments, output, *ok);
+                    (!body.trim().is_empty()).then(|| (super::cells::label(name), body, true))
                 }
-                Some((super::cells::label(name), body))
+                Cell::Reasoning { text, done: true } => {
+                    let count = text.lines().filter(|line| !line.trim().is_empty()).count();
+                    (count > super::cells::REASONING_FOLD_LINES)
+                        .then(|| ("reasoning".to_owned(), text.clone(), false))
+                }
+                _ => None,
             })
             .collect()
     }
 
-    /// Open the newest nonempty tool result in the same pager as reports.
+    /// Open the newest nonempty tool result (or folded reasoning) in the pager.
     pub fn open_tool_output(&mut self) {
         let outputs = self.tool_outputs();
         if let Some(last) = outputs.len().checked_sub(1) {
@@ -735,15 +802,15 @@ impl App {
         }
     }
 
-    fn show_tool_output(&mut self, outputs: &[(String, String)], index: usize) {
-        let (label, body) = &outputs[index];
+    fn show_tool_output(&mut self, outputs: &[(String, String, bool)], index: usize) {
+        let (label, body, is_tool) = &outputs[index];
         let title = if outputs.len() > 1 {
             format!("{label}  ({}/{})", index + 1, outputs.len())
         } else {
             label.clone()
         };
         let mut panel = Panel::new(title, body.clone());
-        panel.tool = true;
+        panel.tool = *is_tool;
         panel.tool_index = Some(index);
         self.panel = Some(panel);
     }
