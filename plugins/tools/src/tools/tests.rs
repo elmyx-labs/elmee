@@ -768,6 +768,11 @@ async fn exec_warns_when_a_pipeline_masks_exit_status_and_windows_minified_lines
     assert!(shell::masks_exit_status("false; true"));
     assert!(!shell::masks_exit_status("echo 'cargo test | tail -n 20'"));
     assert!(!shell::masks_exit_status("set -o pipefail; cargo test | tail -n 20"));
+    // Multi-byte UTF-8 (em-dash, Cyrillic, CJK) inside unquoted heredocs must never panic.
+    assert!(!shell::masks_exit_status(
+        "cat >> MEMORY.md <<'EOF'\n- lab/ — прогон 2026: находки (目的)\nEOF\nls | grep -E 'ok'"
+    ));
+    assert!(shell::masks_exit_status("echo — кириллица | tail -n 1"));
 
     let root = std::env::temp_dir().join(elmee_core::unique("exec-guards"));
     fs::create_dir_all(&root).unwrap();

@@ -67,17 +67,15 @@ pub(super) async fn exec(
 /// `cmd || true`, `cmd; true`) so the model does not mistake masked output for a green run.
 pub(super) fn masks_exit_status(command: &str) -> bool {
     let unquoted = strip_quotes_and_comments(command);
-    let bytes = unquoted.as_bytes();
     let has_pipefail = unquoted.contains("pipefail");
-    let mut index = 0;
-    while index < bytes.len() {
-        let rest = &unquoted[index..];
+    let mut rest = unquoted.as_str();
+    while !rest.is_empty() {
         if let Some(after) = rest.strip_prefix("||") {
             let word = next_word(after);
             if matches!(word, "true" | ":") {
                 return true;
             }
-            index += 2;
+            rest = after;
             continue;
         }
         if let Some(after) = rest.strip_prefix(';') {
@@ -85,17 +83,24 @@ pub(super) fn masks_exit_status(command: &str) -> bool {
             if matches!(word, "true" | ":") {
                 return true;
             }
-            index += 1;
+            rest = after;
             continue;
         }
-        if bytes[index] == b'|' && !has_pipefail {
-            let word = next_word(&rest[1..]);
-            if matches!(word, "tail" | "head" | "tee" | "cat" | "wc" | "sed" | "awk" | "cut" | "tr" | "sort")
-            {
-                return true;
+        if let Some(after) = rest.strip_prefix('|') {
+            if !has_pipefail {
+                let word = next_word(after);
+                if matches!(
+                    word,
+                    "tail" | "head" | "tee" | "cat" | "wc" | "sed" | "awk" | "cut" | "tr" | "sort"
+                ) {
+                    return true;
+                }
             }
+            rest = after;
+            continue;
         }
-        index += 1;
+        let Some(ch) = rest.chars().next() else { break };
+        rest = &rest[ch.len_utf8()..];
     }
     false
 }
