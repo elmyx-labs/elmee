@@ -18,7 +18,7 @@ use crossterm::event::KeyEvent;
 use super::app::{self, Action, App, Confirm, Picker, PickerKind};
 use super::keymap::{Intent, Mode};
 use super::worker::{Cmd, Handle};
-use super::{commands, copy_to_clipboard, dialog};
+use super::{commands, copy_to_clipboard, dialog, paste_clipboard_image};
 use elmee_host::session::Restore;
 
 pub(super) fn carry_out(
@@ -182,6 +182,7 @@ fn while_editing(app: &mut App, worker: &Handle, mode: Mode, intent: Intent, key
         }
         Intent::ClearDraft => app.editor.clear(),
         Intent::OpenEditor => app.open_external_editor = true,
+        Intent::PasteImage => start_paste_image(app, worker),
         Intent::QuitIfEmpty if app.editor.is_empty() => app.should_quit = true,
         Intent::Newline => app.editor.insert('\n'),
         Intent::Indent => app.editor.insert_str("  "),
@@ -308,6 +309,7 @@ fn submit(app: &mut App, worker: &Handle) {
                 });
             });
         }
+        Action::PasteImage => start_paste_image(app, worker),
         Action::Diff => {
             let (report, cwd) = (worker.report.clone(), app.cwd.clone());
             tokio::task::spawn_local(async move {
@@ -387,6 +389,20 @@ fn scroll_panel(app: &App, delta: isize) {
 
 /// How far a page key moves: what the panel last drew, so the step is the
 /// screenful the user is actually looking at.
+fn start_paste_image(app: &App, worker: &Handle) {
+    let (report, cwd) = (worker.report.clone(), app.cwd.clone());
+    tokio::task::spawn_local(async move {
+        let result = tokio::task::spawn_blocking(move || paste_clipboard_image(&cwd))
+            .await
+            .unwrap_or_else(|error| Err(format!("clipboard image task failed: {error}")));
+        let _ = report.send(match result {
+            Ok(Some(relative)) => super::worker::Out::PastedImage(relative),
+            Ok(None) => super::worker::Out::Info("no PNG image in clipboard".into()),
+            Err(error) => super::worker::Out::Error(error),
+        });
+    });
+}
+
 fn git_diff_panel(cwd: &std::path::Path) -> impl std::future::Future<Output = super::worker::Out> {
     let cwd = cwd.to_path_buf();
     async move {

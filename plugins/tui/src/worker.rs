@@ -97,6 +97,8 @@ pub enum Out {
         ok: bool,
         output: String,
     },
+    /// A clipboard image saved into `.elmee/media/` ready to insert as `@path`.
+    PastedImage(String),
     Runtime {
         name: String,
         agents: Vec<Participant>,

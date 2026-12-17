@@ -56,6 +56,7 @@ pub fn builtin() -> Vec<Command> {
         built("agents", "show background agents and project peers"),
         built("runs", "show long commands still running"),
         built("copy", "copy the last reply to the clipboard"),
+        built("paste", "attach a PNG image from the clipboard (Ctrl+V)"),
         built("diff", "show the git working-tree diff in a scrollable panel"),
         built("export", "write the transcript to a Markdown file"),
         built("new", "start a fresh session file"),
@@ -195,6 +196,7 @@ pub fn route(app: &mut App, line: &str) -> Action {
                 Action::None
             }
         }
+        "paste" => Action::PasteImage,
         "diff" => Action::Diff,
         "export" => Action::Export(if arguments.is_empty() {
             "elmee-transcript.md".to_owned()
@@ -341,9 +343,10 @@ fn help_text(app: &App) -> String {
          makes it the same terminal rather than a subshell. (Inside a command file,\n\
          `` !`cmd` `` is the opposite: it runs and its output is spliced into the\n\
          prompt on purpose.)\n\
-         Keys: Enter send · Shift+Enter newline (Ctrl+J too) · Up/Down history · Ctrl+R search history\n\
-         Esc closes a report like this one · /clear scrolls the screen away\n\
-         Tab complete /command or @file · Ctrl+O scrollable tool output\n\
+         Keys: Enter send · Shift+Enter newline (Ctrl+J too) · Up/Down (Ctrl+P/N) history · Ctrl+R search history\n\
+         Ctrl+G edit draft in $VISUAL/$EDITOR · Ctrl+Z undo · Alt+←/→/Backspace/D word edit · Ctrl+V paste image\n\
+         Esc closes a report like this one · /clear scrolls the screen away · /diff opens git diff\n\
+         Tab complete /command or @file · Ctrl+O scrollable tool output (←/→ prev/next · g/G top/end · y copy)\n\
          At the prompt: Ctrl+Delete clears the draft, Esc twice stops the turn\n\
          without clearing the draft, and Ctrl+C twice quits elmee.\n\
          /rewind goes back to before a prompt — the conversation, the files as\n\

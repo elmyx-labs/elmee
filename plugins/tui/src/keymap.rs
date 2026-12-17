@@ -64,6 +64,8 @@ pub enum Intent {
     ClearDraft,
     /// Ctrl+G: edit the current draft in `$VISUAL`/`$EDITOR`.
     OpenEditor,
+    /// Ctrl+V: save a clipboard PNG into `.elmee/media/` and insert its `@path`.
+    PasteImage,
     Newline,
     Submit,
     OpenToolOutput,
@@ -163,6 +165,7 @@ pub fn resolve(mode: Mode, key: KeyEvent) -> Intent {
             KeyCode::Char('c') if control => Intent::Quit,
             KeyCode::Char('d') if control => Intent::QuitIfEmpty,
             KeyCode::Char('g') if control => Intent::OpenEditor,
+            KeyCode::Char('v') if control => Intent::PasteImage,
             KeyCode::Esc => Intent::StopTurn,
             KeyCode::Delete if control && !alt && !shift => Intent::ClearDraft,
             KeyCode::Enter if shift => Intent::Newline,

@@ -156,7 +156,13 @@ model's window and whether its endpoint stated it or elmee is assuming one,
 and the `/model` list shows the window of every model that has said.
 
 `Enter` sends, `Shift+Enter`, `Ctrl+J` or `Alt+Enter` adds a line, `Ctrl+R` searches prompt
-history, and `Alt+←/→` and `Alt+Backspace` move and delete by word. If no model
+history (case-insensitively), `Ctrl+G` opens the draft in `$VISUAL`/`$EDITOR`, `Ctrl+Z` undoes
+edits, `Ctrl+V` (or `/paste`) saves a PNG image from the clipboard into `.elmee/media/` and
+attaches it as `@path`, and `Alt+←/→`, `Alt+Backspace`, `Alt+D`, and `Ctrl+P/N` navigate and edit
+by word or history. `Ctrl+O` opens tool output in a scrollable panel (`←`/`→` steps across tool
+calls, `g`/`G` jumps to top/bottom, `y` copies the panel), `/diff` opens the git working-tree diff
+in the same colorized panel, and `@` completion ranks project files case-insensitively with
+basename-first and fuzzy matching. If no model
 is configured when the terminal starts and a `discoverOnStart` provider (such as
 LM Studio) answers with models, a startup picker opens before the first prompt. `Ctrl+O`
 opens the latest tool output; scroll with `↑/↓` or `PgUp/PgDn` and close with

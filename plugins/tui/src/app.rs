@@ -92,6 +92,8 @@ pub enum Action {
         arguments: String,
     },
     Copy(String),
+    /// Save an image from the system clipboard and insert its `@path` mention.
+    PasteImage,
     /// Show the current git working-tree diff in a colorized panel.
     Diff,
     /// Ask the endpoints what they serve, behind a picker that is already up.
@@ -567,6 +569,12 @@ impl App {
                 } else {
                     self.pending_dialogs.push_back((origin, request));
                 }
+            }
+            Out::PastedImage(relative) => {
+                self.known.insert(relative.clone());
+                let needs_space = self.editor.typing().chars().last().is_some_and(|ch| !ch.is_whitespace());
+                let mention = if needs_space { format!(" @{relative} ") } else { format!("@{relative} ") };
+                self.editor.insert_str(&mention);
             }
             Out::Runtime { name, agents } => {
                 self.identity = name;

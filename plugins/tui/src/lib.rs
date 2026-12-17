@@ -546,6 +546,103 @@ fn edit_in_external_editor(initial: &str) -> std::result::Result<Option<String>,
     result
 }
 
+/// Read a PNG image from the platform clipboard and store it content-addressed
+/// under `<cwd>/.elmee/media/` so `WorkspacePlugin::attachments` attaches it to
+/// the prompt automatically.
+fn paste_clipboard_image(cwd: &std::path::Path) -> std::result::Result<Option<String>, String> {
+    let Some(bytes) = read_clipboard_png()? else {
+        return Ok(None);
+    };
+    save_pasted_png(cwd, &bytes).map(Some)
+}
+
+const MAX_CLIPBOARD_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+fn save_pasted_png(cwd: &std::path::Path, bytes: &[u8]) -> std::result::Result<String, String> {
+    if !bytes.starts_with(PNG_SIGNATURE) {
+        return Err("clipboard image is not a valid PNG".to_owned());
+    }
+    if bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+        return Err(format!(
+            "clipboard image is {:.1} MiB; maximum is 5 MiB",
+            bytes.len() as f64 / (1024.0 * 1024.0)
+        ));
+    }
+    let relative = format!(".elmee/media/{:016x}.png", elmee_core::stable_hash(bytes.iter().copied()));
+    let path = cwd.join(&relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    }
+    elmee_plugin_atomic::write(&path, bytes, elmee_plugin_atomic::Options::default())
+        .map_err(|error| format!("cannot save clipboard image: {error}"))?;
+    Ok(relative)
+}
+
+fn read_clipboard_png() -> std::result::Result<Option<Vec<u8>>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(output) =
+            std::process::Command::new("pngpaste").arg("-").stdin(std::process::Stdio::null()).output()
+            && output.status.success()
+            && output.stdout.starts_with(PNG_SIGNATURE)
+        {
+            return Ok(Some(output.stdout));
+        }
+        let temp = std::env::temp_dir().join(format!("{}.png", elmee_core::unique("elmee-clip")));
+        let script = "on run argv\n\
+            set p to POSIX file (item 1 of argv)\n\
+            set d to the clipboard as «class PNGf»\n\
+            set f to open for access p with write permission\n\
+            set eof of f to 0\n\
+            write d to f\n\
+            close access f\n\
+        end run";
+        let status = std::process::Command::new("osascript")
+            .args(["-e", script, &temp.to_string_lossy()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        let bytes = match status {
+            Ok(status) if status.success() => std::fs::read(&temp).ok(),
+            Ok(_) => None,
+            Err(error) => {
+                let _ = std::fs::remove_file(&temp);
+                return Err(format!("cannot read clipboard image: {error}"));
+            }
+        };
+        let _ = std::fs::remove_file(&temp);
+        Ok(bytes.filter(|data| !data.is_empty()))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut any_tool = false;
+        for tool in [
+            &["wl-paste", "--no-newline", "--type", "image/png"][..],
+            &["xclip", "-selection", "clipboard", "-t", "image/png", "-o"],
+        ] {
+            match std::process::Command::new(tool[0])
+                .args(&tool[1..])
+                .stdin(std::process::Stdio::null())
+                .output()
+            {
+                Ok(output) if output.status.success() && !output.stdout.is_empty() => {
+                    return Ok(Some(output.stdout));
+                }
+                Ok(_) => any_tool = true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(format!("cannot run {}: {error}", tool[0])),
+            }
+        }
+        if !any_tool {
+            return Err("no clipboard image tool found (wl-paste or xclip)".to_owned());
+        }
+        Ok(None)
+    }
+}
+
 /// Pipe text into the platform clipboard tool (pbcopy / xclip / wl-copy).
 fn copy_to_clipboard(text: &str, what: &str) -> std::result::Result<String, String> {
     let mut started = false;
@@ -805,6 +902,27 @@ mod tests {
             clipboard_failure_message(true, &["pbcopy exited with exit code: 1".into()]),
             "could not copy to clipboard: pbcopy exited with exit code: 1"
         );
+    }
+
+    #[test]
+    fn pasted_png_is_validated_content_addressed_and_inserted_into_editor() {
+        let root = std::env::temp_dir().join(elmee_core::unique("elmee-tui-clip"));
+        std::fs::create_dir_all(&root).unwrap();
+
+        assert!(save_pasted_png(&root, b"not a png").is_err());
+        let mut png = PNG_SIGNATURE.to_vec();
+        png.extend_from_slice(b"payload");
+        let rel = save_pasted_png(&root, &png).unwrap();
+        assert!(rel.starts_with(".elmee/media/") && rel.ends_with(".png"), "{rel}");
+        assert_eq!(std::fs::read(root.join(&rel)).unwrap(), png);
+
+        let mut app = App::new("m".into(), "s".into(), Vec::new(), root.clone(), false);
+        app.editor.insert_str("inspect");
+        app.apply(Out::PastedImage(rel.clone()));
+        assert_eq!(app.editor.text(), format!("inspect @{rel} "));
+        assert!(app.known_file(&rel));
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
