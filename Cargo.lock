@@ -233,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "elmee"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
  "elmee-frontend-acp",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "serde",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-frontend-acp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
  "elmee-host",
@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-frontend-headless"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
  "elmee-host",
@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-frontend-tui"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "crossterm",
  "elmee-core",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-host"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
  "elmee-plugin-atomic",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-plugin-atomic"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-plugin-command"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
  "elmee-plugin-process",
@@ -340,14 +340,14 @@ dependencies = [
 
 [[package]]
 name = "elmee-plugin-ledger"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
 ]
 
 [[package]]
 name = "elmee-plugin-mcp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
  "elmee-plugin-process",
@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-plugin-mesh"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
  "elmee-plugin-atomic",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-plugin-paths"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
  "tempfile",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-plugin-process"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
  "rustix",
@@ -390,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-plugin-project"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
  "elmee-plugin-atomic",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-plugin-provider"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
  "elmee-plugin-atomic",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-plugin-session"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
  "rustix",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-plugin-snapshot"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
  "elmee-plugin-paths",
@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "elmee-plugin-tools"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "elmee-core",
  "elmee-plugin-atomic",
