@@ -222,7 +222,15 @@ impl ToolSet {
         let arguments = &call.function.arguments;
         match call.function.name.as_str() {
             "apply_patch" => self.patch(parse(arguments)?).await,
-            "edit_batch" => self.edit_batch(parse(arguments)?).await,
+            "edit_batch" => {
+                let parsed = parse(arguments).map_err(|error| {
+                    Error::Tool(format!(
+                        "invalid edit_batch input ({error}); expected \
+                         {{\"edits\":[{{\"path\":\"...\",\"old\":\"...\",\"new\":\"...\",\"count\":1}}],\"check\":\"...\"}}"
+                    ))
+                })?;
+                self.edit_batch(parsed).await
+            }
             "exec" => {
                 shell::exec(
                     self.workspace.root(),

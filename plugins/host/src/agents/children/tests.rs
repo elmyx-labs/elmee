@@ -444,3 +444,51 @@ async fn a_stopped_agent_is_hung_up_on_and_ends_what_it_started() {
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn wait_agents_and_stop_agent_accept_agent_names_as_well_as_task_ids() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let base = std::env::temp_dir().join(unique("elmee-wait-by-name"));
+            fs::create_dir_all(&base).unwrap();
+            let (mut runtime, _events) =
+                Runtime::new_at(&test_config(&base, "parent"), base.join("state")).unwrap();
+
+            let (stop_tx, mut stop_rx) = oneshot::channel();
+            runtime.state.lock().unwrap().tasks.insert(
+                "agent-abc".into(),
+                Task {
+                    view: view("agent-abc", "proto-audit", "running", "auditing"),
+                    stop: Some(stop_tx),
+                    supervisor: None,
+                },
+            );
+            runtime.state.lock().unwrap().tasks.insert(
+                "agent-done".into(),
+                Task {
+                    view: view("agent-done", "finished-worker", "completed", "done"),
+                    stop: None,
+                    supervisor: None,
+                },
+            );
+
+            // Waiting by name (and @name) resolves the matching task id.
+            let waited = runtime
+                .wait_agents(&ToolCall::new(
+                    "w1",
+                    "wait_agents",
+                    r#"{"ids":["@finished-worker"],"timeout_ms":100}"#,
+                ))
+                .await;
+            assert!(waited.contains("agent-done") && waited.contains("completed"), "{waited}");
+
+            // Stopping by name resolves the running task and signals its stop channel.
+            let stopped = runtime.stop_agent(&ToolCall::new("s1", "stop_agent", r#"{"id":"proto-audit"}"#));
+            assert!(stopped.contains("agent-abc") && stopped.contains("stopping"), "{stopped}");
+            assert!(stop_rx.try_recv().is_ok());
+
+            drop(runtime);
+            let _ = fs::remove_dir_all(base);
+        })
+        .await;
+}

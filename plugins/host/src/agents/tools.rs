@@ -41,7 +41,7 @@ pub fn host_tools(roster: Option<&str>) -> Vec<serde_json::Value> {
         tool(
             "spawn_agent",
             &spawn_description(roster),
-            r#"{"type":"object","properties":{"name":{"type":"string","description":"Short unique name"},"task":{"type":"string","description":"Self-contained task with paths, constraints, and expected report"},"mode":{"type":"string","enum":["research","workspace"],"default":"research","description":"Work kind: selects the model alias for that word and defaults role to research for research mode"},"model":{"type":"string","description":"Declared alias or provider/model spec; omit to inherit this session's model"},"role":{"type":"string","description":"Role from .elmee/roles or built-in (research, workspace); sets instructions and narrows tools/skills"},"cwd":{"type":"string","description":"Optional working directory for the agent (e.g. a git worktree or subpackage); defaults to this session's working directory"},"agent":{"type":"string","description":"Declared external ACP agent from .elmee/agents.json (model, role and send_to_agent do not apply)"},"schema":{"type":"string","description":"Optional JSON Schema the agent's final report must end with"}},"required":["name","task"]}"#,
+            r#"{"type":"object","properties":{"name":{"type":"string","description":"Short unique name"},"task":{"type":"string","description":"Self-contained task with paths, constraints, and expected report"},"mode":{"type":"string","enum":["research","workspace"],"default":"research","description":"Work kind: selects the model alias for that word and defaults role to research for research mode"},"model":{"type":"string","description":"Declared alias or provider/model spec; omit to inherit this session's model"},"role":{"type":"string","description":"Role from .elmee/roles or built-in (research, workspace); sets instructions and narrows tools/skills"},"cwd":{"type":"string","description":"Optional working directory for the agent (e.g. a git worktree or subpackage); defaults to this session's working directory"},"agent":{"type":"string","description":"Omit to run elmee itself; set only to invoke an external ACP agent declared in .elmee/agents.json (model, role and send_to_agent do not apply)"},"schema":{"type":"string","description":"Optional JSON Schema the agent's final report must end with"}},"required":["name","task"]}"#,
         ),
         tool(
             "send_to_agent",
@@ -53,7 +53,7 @@ pub fn host_tools(roster: Option<&str>) -> Vec<serde_json::Value> {
         tool(
             "stop_agent",
             "Stop a background agent spawned by this session",
-            r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
+            r#"{"type":"object","properties":{"id":{"type":"string","description":"Task id or agent name"}},"required":["id"]}"#,
         ),
         tool(
             "wait_agents",
@@ -65,7 +65,7 @@ pub fn host_tools(roster: Option<&str>) -> Vec<serde_json::Value> {
              terminal state. Do not poll a running agent: you are told when it ends, so carry on \
              with what the delegation does not cover, and wait only when you cannot proceed \
              without the result",
-            r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"},"description":"Omit for the status of every agent"},"mode":{"type":"string","enum":["all","any"],"default":"all"},"timeout_ms":{"type":"integer","minimum":0,"maximum":300000,"default":60000}},"required":[]}"#,
+            r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"},"description":"Task ids or agent names; omit for the status of every agent"},"mode":{"type":"string","enum":["all","any"],"default":"all"},"timeout_ms":{"type":"integer","minimum":0,"maximum":300000,"default":60000}},"required":[]}"#,
         ),
     ]
 }

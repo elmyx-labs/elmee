@@ -700,10 +700,12 @@ impl Runtime {
             Err(error) => return format!("Error: invalid stop_agent input: {error}"),
         };
         let mut state = self.state.lock().unwrap();
-        match state.tasks.get_mut(&args.id).and_then(|task| task.stop.take()) {
+        let resolved = resolve_task_id(&state, &args.id);
+        match resolved.as_deref().and_then(|id| state.tasks.get_mut(id).and_then(|task| task.stop.take())) {
             Some(stop) => {
+                let id = resolved.unwrap();
                 let _ = stop.send(());
-                serde_json::json!({"id":args.id,"status":"stopping"}).to_string()
+                serde_json::json!({"id":id,"status":"stopping"}).to_string()
             }
             None => format!("Error: no running background agent {}", args.id),
         }
@@ -739,16 +741,27 @@ impl Runtime {
         if args.ids.is_empty() {
             return self.summary();
         }
-        if args.ids.iter().any(|id| !self.state.lock().unwrap().tasks.contains_key(id)) {
-            return "Error: wait_agents contains an unknown task id".into();
-        }
+        let resolved_ids: Vec<String> = {
+            let state = self.state.lock().unwrap();
+            let mut ids = Vec::with_capacity(args.ids.len());
+            for requested in &args.ids {
+                let Some(id) = resolve_task_id(&state, requested) else {
+                    return format!("Error: wait_agents contains an unknown task id or name: {requested}");
+                };
+                ids.push(id);
+            }
+            ids
+        };
         let deadline = tokio::time::Instant::now() + Duration::from_millis(args.timeout_ms.min(300_000));
         loop {
             self.surface_dead_supervisors();
             let notified = self.task_notify.notified();
             let selected: Vec<TaskView> = {
                 let state = self.state.lock().unwrap();
-                args.ids.iter().filter_map(|id| state.tasks.get(id).map(|task| task.view.clone())).collect()
+                resolved_ids
+                    .iter()
+                    .filter_map(|id| state.tasks.get(id).map(|task| task.view.clone()))
+                    .collect()
             };
             let finished = selected.iter().filter(|task| TaskStatus::terminal(&task.status)).count();
             if (args.mode == "all" && finished == selected.len()) || (args.mode == "any" && finished > 0) {
@@ -759,6 +772,19 @@ impl Runtime {
             }
         }
     }
+}
+
+fn resolve_task_id(state: &State, query: &str) -> Option<String> {
+    if state.tasks.contains_key(query) {
+        return Some(query.to_owned());
+    }
+    let name = query.strip_prefix('@').unwrap_or(query);
+    state
+        .tasks
+        .values()
+        .filter(|task| task.view.name == name)
+        .max_by_key(|task| (!TaskStatus::terminal(&task.view.status), task.view.started_at))
+        .map(|task| task.view.id.clone())
 }
 
 fn update_task(state: &Arc<Mutex<State>>, id: &str, status: TaskStatus, detail: &str) {

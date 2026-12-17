@@ -758,6 +758,17 @@ async fn edit_batch_applies_atomically_supports_replace_all_and_diagnoses_misses
         .await;
     assert!(!ok && rolled_back.contains("nothing in this batch was written"), "{rolled_back}");
     assert!(!root.join("ghost.rs").exists());
+
+    // Wrong field names (e.g. `new_text` instead of `new`) return the expected object shape.
+    let (bad_schema, ok) = tools
+        .execute(&batch(
+            "7",
+            serde_json::json!({
+                "edits": [{ "path": "a.rs", "old": "fresh", "new_text": "bad" }]
+            }),
+        ))
+        .await;
+    assert!(!ok && bad_schema.contains(r#""old":"...","new":"...""#), "{bad_schema}");
     cleanup(&root);
 }
 
