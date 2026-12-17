@@ -119,6 +119,9 @@ pub struct MultiProvider {
     /// Ordered fallback `provider/model` specs tried when the active model is
     /// rate-limited, quota-exhausted, or failing with 5xx.
     fallbacks: Vec<String>,
+    /// Optional `provider/model` spec (from `modelAliases.compact`) tried first
+    /// for auxiliary compaction summarization, falling back to the active model.
+    compact_model: Option<String>,
 }
 
 impl MultiProvider {
@@ -138,6 +141,7 @@ impl MultiProvider {
             spec,
             reasoning_effort: None,
             fallbacks: Vec::new(),
+            compact_model: None,
         }
     }
 
@@ -171,6 +175,11 @@ impl MultiProvider {
 
     pub fn with_fallbacks(mut self, fallbacks: Vec<String>) -> Self {
         self.fallbacks = fallbacks;
+        self
+    }
+
+    pub fn with_compact_model(mut self, compact_model: Option<String>) -> Self {
+        self.compact_model = compact_model;
         self
     }
 
@@ -338,6 +347,65 @@ impl Provider for MultiProvider {
             }
         }
         unreachable!("the retry loop always returns")
+    }
+
+    async fn complete_auxiliary(
+        &self,
+        messages: &[Message],
+        on_text: &mut (dyn for<'chunk> FnMut(Chunk<'chunk>) + Send),
+    ) -> Result<AssistantTurn> {
+        if let Some(candidate) = &self.compact_model {
+            let (index, model) = resolve(&self.entries, candidate);
+            let target_spec = spec(&self.entries[index].name, &model);
+            if target_spec != self.spec && !is_cooled_down(&target_spec) {
+                let sanitized: Vec<Message> = if index == self.active {
+                    Vec::new()
+                } else {
+                    messages
+                        .iter()
+                        .map(|message| {
+                            let mut clean = message.clone();
+                            clean.thinking.clear();
+                            clean
+                        })
+                        .collect()
+                };
+                let payload = if index == self.active { messages } else { &sanitized };
+                let mut adapter = Adapter::for_entry(&self.entries[index], self.context.clone());
+                adapter.set_model(model);
+                let mut emitted = false;
+                let result = {
+                    let mut observe = |chunk: Chunk<'_>| {
+                        if matches!(chunk, Chunk::Text(text) if !text.is_empty()) {
+                            emitted = true;
+                        }
+                        on_text(chunk);
+                    };
+                    match &adapter {
+                        Adapter::OpenAi(adapter) => adapter.complete(payload, &[], &mut observe).await,
+                        Adapter::Responses(adapter) => adapter.complete(payload, &[], &mut observe).await,
+                    }
+                };
+                match result {
+                    Ok(turn) => return Ok(turn),
+                    Err(error) if emitted => {
+                        return Err(Error::Provider(format!(
+                            "compact model {target_spec} failed after emitting partial output: {error}"
+                        )));
+                    }
+                    Err(error) => {
+                        if fallback_worthy(&error) {
+                            park_cooldown(&target_spec);
+                        }
+                        elmee_core::diagnostic!(
+                            "elmee: compact model {target_spec} failed ({error}); falling back to {}",
+                            self.spec
+                        );
+                    }
+                }
+            }
+        }
+        self.complete(messages, &[], on_text).await
     }
 
     fn set_model(&mut self, model_spec: String) {
@@ -894,5 +962,76 @@ mod tests {
         assert_eq!(streamed, "partial");
         assert!(error.to_string().contains("partial output"), "{error}");
         assert_eq!(server.join().unwrap(), 0, "partial output must make the request non-retryable");
+    }
+
+    #[tokio::test]
+    async fn complete_auxiliary_routes_to_compact_model_and_falls_back_to_active_on_error() {
+        let primary_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let primary_addr = primary_listener.local_addr().unwrap();
+        let compact_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let compact_addr = compact_listener.local_addr().unwrap();
+
+        let compact_server = std::thread::spawn(move || {
+            // First request succeeds from the compact model.
+            let (mut stream, _) = compact_listener.accept().unwrap();
+            let mut req = [0; 4096];
+            let _ = stream.read(&mut req);
+            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"from-compact\"}}]}\n\ndata: [DONE]\n\n";
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+            drop(stream);
+            // Second request fails with 400 so MultiProvider falls back to primary.
+            let (mut stream, _) = compact_listener.accept().unwrap();
+            let _ = stream.read(&mut req);
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 9\r\n\r\ntoo large");
+        });
+        let primary_server = std::thread::spawn(move || {
+            let (mut stream, _) = primary_listener.accept().unwrap();
+            let mut req = [0; 4096];
+            let _ = stream.read(&mut req);
+            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"from-primary\"}}]}\n\ndata: [DONE]\n\n";
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        });
+
+        let entry = |name: &str, addr: std::net::SocketAddr, model: &str| ProviderEntry {
+            name: name.into(),
+            api: Api::OpenAiCompletions,
+            base_url: format!("http://{addr}"),
+            api_key: None,
+            subscription: None,
+            declared: vec![model.into()],
+            client_version: None,
+            discover: None,
+            discover_on_start: false,
+            discover_prefixes: Vec::new(),
+            discover_exclude: Vec::new(),
+            listing: Listing::Models,
+        };
+        let provider = MultiProvider::new(
+            vec![entry("main", primary_addr, "big"), entry("fast", compact_addr, "small")],
+            0,
+            "big".into(),
+        )
+        .with_compact_model(Some("fast/small".into()));
+
+        let first = provider.complete_auxiliary(&[Message::user("summarize")], &mut |_| {}).await.unwrap();
+        assert_eq!(first.content.as_deref(), Some("from-compact"));
+
+        let second = provider.complete_auxiliary(&[Message::user("summarize")], &mut |_| {}).await.unwrap();
+        assert_eq!(second.content.as_deref(), Some("from-primary"));
+
+        compact_server.join().unwrap();
+        primary_server.join().unwrap();
     }
 }

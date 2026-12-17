@@ -99,7 +99,9 @@ try automatically (with a 120-second cooldown per failing target and reasoning
 history sanitized across providers) when the primary endpoint hits quota, rate
 limits (429), 5xx errors or transport failures. Each entry in `"modelAliases"`
 may be a string, a list of strings, or an object `{ "model" | "models", "notes" }`;
-the optional `"notes"` travel with the alias roster shown to `spawn_agent`.
+the optional `"notes"` travel with the alias roster shown to `spawn_agent`. If a
+`"compact"` alias is declared, automatic compaction summarization routes to it
+first and falls back seamlessly to the active model if it fails.
 
 On OpenAI-compatible endpoints, elmee sends `prompt_cache_key` for remote hosts
 (and OpenRouter `anthropic/*` ephemeral cache breakpoints), captures and echoes

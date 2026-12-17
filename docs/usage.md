@@ -159,8 +159,10 @@ and the `/model` list shows the window of every model that has said.
 history (case-insensitively), `Ctrl+G` opens the draft in `$VISUAL`/`$EDITOR`, `Ctrl+Z` undoes
 edits, `Ctrl+V` (or `/paste`) saves a PNG image from the clipboard into `.elmee/media/` and
 attaches it as `@path`, and `Alt+←/→`, `Alt+Backspace`, `Alt+D`, and `Ctrl+P/N` navigate and edit
-by word or history. `Ctrl+O` opens tool output in a scrollable panel (`←`/`→` steps across tool
-calls, `g`/`G` jumps to top/bottom, `y` copies the panel), `/diff` opens the git working-tree diff
+by word or history. `Ctrl+O` opens tool output (and folded long reasoning blocks) in a scrollable panel
+(`←`/`→` steps across entries, `/` searches with `n`/`N` jumping between matches, `g`/`G` jumps to
+top/bottom, `y` copies the panel), running `exec` commands stream their live output tail beneath
+the spinner, `/diff` opens the git working-tree diff
 in the same colorized panel, and `@` completion ranks project files case-insensitively with
 basename-first and fuzzy matching. If no model
 is configured when the terminal starts and a `discoverOnStart` provider (such as

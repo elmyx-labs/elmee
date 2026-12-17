@@ -142,6 +142,17 @@ pub trait Provider {
         on_text: &mut (dyn for<'chunk> FnMut(Chunk<'chunk>) + Send),
     ) -> Result<AssistantTurn>;
 
+    /// Auxiliary tool-free completion used for compaction summarization.
+    /// Defaults to `complete` with no tools; multi-model registries may route
+    /// summarization to a declared `compact` alias with fallback to the active model.
+    async fn complete_auxiliary(
+        &self,
+        messages: &[Message],
+        on_text: &mut (dyn for<'chunk> FnMut(Chunk<'chunk>) + Send),
+    ) -> Result<AssistantTurn> {
+        self.complete(messages, &[], on_text).await
+    }
+
     /// Switch the model for subsequent requests.
     fn set_model(&mut self, model: String);
 

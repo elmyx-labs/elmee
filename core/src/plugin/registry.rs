@@ -348,7 +348,9 @@ impl Registry {
         messages: &[crate::message::Message],
         on_text: &mut (dyn for<'chunk> FnMut(Chunk<'chunk>) + Send),
     ) -> Result<AssistantTurn> {
-        self.complete_with(messages, &[], on_text).await
+        let provider = self.model()?;
+        let provider = provider.0.borrow();
+        provider.complete_auxiliary(messages, on_text).await
     }
 
     #[allow(clippy::await_holding_refcell_ref)] // one agent serializes its provider requests

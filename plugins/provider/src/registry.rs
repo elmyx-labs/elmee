@@ -288,9 +288,11 @@ pub fn select_loaded(registry: Registry, selected: Option<String>) -> Result<Sel
     let (active, model) = resolve(&registry.entries, &selected);
     let spec = crate::spec(&registry.entries[active].name, &model);
     let local = registry.entries[active].base_url.starts_with("http://");
+    let compact_model = registry.aliases.get("compact").and_then(|models| models.first()).cloned();
     let provider = crate::MultiProvider::new(registry.entries, active, model)
         .with_windows(registry.windows)
-        .with_fallbacks(registry.fallbacks);
+        .with_fallbacks(registry.fallbacks)
+        .with_compact_model(compact_model);
     Ok(Selection { provider, spec, local, aliases })
 }
 
