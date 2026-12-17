@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-elmee-core = { version = "0.3.3", path = "../../core" }
+elmee-core = { version = "0.3.4", path = "../../core" }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]

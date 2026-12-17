@@ -14,16 +14,16 @@ default = ["agents"]
 agents = ["dep:elmee-plugin-mesh", "dep:elmee-plugin-project"]
 
 [dependencies]
-elmee-core = { version = "0.3.3", path = "../../core" }
-elmee-plugin-atomic = { version = "0.3.3", path = "../atomic" }
-elmee-plugin-command = { version = "0.3.3", path = "../command" }
-elmee-plugin-tools = { version = "0.3.3", path = "../tools" }
-elmee-plugin-provider = { version = "0.3.3", path = "../provider" }
-elmee-plugin-project = { version = "0.3.3", path = "../project", optional = true }
-elmee-plugin-paths = { version = "0.3.3", path = "../paths" }
-elmee-plugin-mesh = { version = "0.3.3", path = "../mesh", optional = true }
-elmee-plugin-session = { version = "0.3.3", path = "../session" }
-elmee-plugin-snapshot = { version = "0.3.3", path = "../snapshot" }
+elmee-core = { version = "0.3.4", path = "../../core" }
+elmee-plugin-atomic = { version = "0.3.4", path = "../atomic" }
+elmee-plugin-command = { version = "0.3.4", path = "../command" }
+elmee-plugin-tools = { version = "0.3.4", path = "../tools" }
+elmee-plugin-provider = { version = "0.3.4", path = "../provider" }
+elmee-plugin-project = { version = "0.3.4", path = "../project", optional = true }
+elmee-plugin-paths = { version = "0.3.4", path = "../paths" }
+elmee-plugin-mesh = { version = "0.3.4", path = "../mesh", optional = true }
+elmee-plugin-session = { version = "0.3.4", path = "../session" }
+elmee-plugin-snapshot = { version = "0.3.4", path = "../snapshot" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }

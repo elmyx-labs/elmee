@@ -8,10 +8,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-elmee-core = { version = "0.3.3", path = "../../core" }
-elmee-plugin-atomic = { version = "0.3.3", path = "../atomic" }
-elmee-plugin-process = { version = "0.3.3", path = "../process" }
-elmee-plugin-paths = { version = "0.3.3", path = "../paths" }
+elmee-core = { version = "0.3.4", path = "../../core" }
+elmee-plugin-atomic = { version = "0.3.4", path = "../atomic" }
+elmee-plugin-process = { version = "0.3.4", path = "../process" }
+elmee-plugin-paths = { version = "0.3.4", path = "../paths" }
 # SHA-256 freshness stamps. Already in the tree via TLS, so declaring it adds
 # no binary cost.
 ring = "0.17"
@@ -23,5 +23,5 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt",
 rustix = { version = "1.1.4", features = ["process"] }
 
 [dev-dependencies]
-elmee-plugin-project = { version = "0.3.3", path = "../project" }
-elmee-plugin-snapshot = { version = "0.3.3", path = "../snapshot" }
+elmee-plugin-project = { version = "0.3.4", path = "../project" }
+elmee-plugin-snapshot = { version = "0.3.4", path = "../snapshot" }

@@ -8,8 +8,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-elmee-core = { version = "0.3.3", path = "../../core" }
-elmee-plugin-atomic = { version = "0.3.3", path = "../atomic" }
+elmee-core = { version = "0.3.4", path = "../../core" }
+elmee-plugin-atomic = { version = "0.3.4", path = "../atomic" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
