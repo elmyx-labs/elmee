@@ -126,11 +126,28 @@ pub fn unbase64(text: &str) -> Option<Vec<u8>> {
 }
 
 /// The exit status a finished command reported, read from the bracketed line
-/// a shell tool ends its output with. A command that ran and failed is not a
-/// tool that failed, so this is how whoever shows it to a person tells.
+/// a shell tool ends its output with. Skips trailing harness annotations
+/// (`[context: …]` or `<project_instructions>…</project_instructions>`) so
+/// session-stored outputs still identify failing commands accurately.
 pub fn exit_status(output: &str) -> Option<i32> {
-    let last = output.trim_end().lines().next_back()?.strip_prefix('[')?.strip_suffix(']')?;
-    last.rsplit_once("exit status")?.1.trim_start_matches([':', ' ']).parse().ok()
+    let mut lines = output.trim_end().lines().rev().peekable();
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || (trimmed.starts_with("[context:") && trimmed.ends_with(']')) {
+            continue;
+        }
+        if trimmed == "</project_instructions>" {
+            for skip in lines.by_ref() {
+                if skip.trim_start().starts_with("<project_instructions") {
+                    break;
+                }
+            }
+            continue;
+        }
+        let body = trimmed.strip_prefix('[')?.strip_suffix(']')?;
+        return body.rsplit_once("exit status")?.1.trim_start_matches([':', ' ']).parse().ok();
+    }
+    None
 }
 
 /// A moment as RFC 3339 in UTC, from seconds since the epoch — the form every

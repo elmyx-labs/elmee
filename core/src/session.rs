@@ -85,6 +85,9 @@ fn shown(entry: &Entry, elided: u64) -> Message {
             crate::text::middle(content, ELIDED_CHARS)
         };
     }
+    if !message.thinking.is_empty() {
+        message.thinking.clear();
+    }
     if !message.images.is_empty() {
         let note = format!("\n[{} picture(s) shown earlier are no longer attached]", message.images.len());
         message.content.get_or_insert_default().push_str(&note);
@@ -239,48 +242,74 @@ impl Session {
     }
 
     /// Replace the context with a summary, keeping the newest `tail` entries
-    /// verbatim after it.
+    /// verbatim after it. Stored as a kernel-origin user message rather than a
+    /// second system message so providers with strict role templates never see
+    /// empty non-system input or `[system, system]` / `[system, assistant]`.
     pub fn compact(&mut self, summary: String, tail: usize) -> Result<u64> {
-        let message = Message::system(format!("# Conversation summary\n\n{summary}"));
+        let message = Message::kernel(format!("# Conversation summary\n\n{summary}"));
         self.append(message, Some(tail))
     }
 
     /// How many trailing entries make up the newest `keep_chars` of the
-    /// conversation: walk back accumulating, then step off a tool result,
-    /// whose call would otherwise be left without an answer. Stops at a
-    /// summary, so these are always the last messages of the context too.
+    /// conversation: walk back accumulating, then align the cut so it never
+    /// separates an assistant tool call from its results. When the trailing
+    /// entries themselves are tool results that exceed `keep_chars`, walk back
+    /// to include their assistant message instead of collapsing to `tail = 0`.
     pub fn tail_length(&self, keep_chars: usize) -> Result<usize> {
         let path = self.branch()?;
         let mut chars = 0;
         let mut tail = 0;
         for entry in path.iter().rev() {
-            if chars >= keep_chars || matches!(entry.message.role, Role::System) {
+            if chars >= keep_chars || entry.compacted || matches!(entry.message.role, Role::System) {
                 break;
             }
             chars += weight(&entry.message);
             tail += 1;
         }
-        while tail > 0 && matches!(path[path.len() - tail].message.role, Role::Tool) {
-            tail -= 1;
-        }
-        Ok(tail)
+        Ok(align_tail(&path, tail))
     }
 
     /// Bound a requested entry count so it never cuts between an assistant
-    /// tool call and its tool result, and stops at any system entry.
+    /// tool call and its tool result, and stops at any summary or system entry.
     pub fn tail_for_count(&self, max_entries: usize) -> Result<usize> {
         let path = self.branch()?;
         let mut tail = 0;
         for entry in path.iter().rev() {
-            if tail >= max_entries || matches!(entry.message.role, Role::System) {
+            if tail >= max_entries || entry.compacted || matches!(entry.message.role, Role::System) {
                 break;
             }
             tail += 1;
         }
-        while tail > 0 && matches!(path[path.len() - tail].message.role, Role::Tool) {
-            tail -= 1;
+        Ok(align_tail(&path, tail))
+    }
+
+    /// Estimate what `context_chars()` would be after `elide(keep)` without
+    /// mutating the session, so `make_room()` can avoid busting the prompt
+    /// cache before a summarization call when elision alone would not suffice.
+    pub fn estimate_after_elide(&self, keep_chars: usize) -> Result<usize> {
+        let tail = self.tail_length(keep_chars)?;
+        let path = self.branch()?;
+        let Some(through) = path.len().checked_sub(tail + 1).and_then(|index| path.get(index)) else {
+            return Ok(self.context_chars());
+        };
+        let next_elided = self.elided.max(through.id);
+        let mut total = 0;
+        if let Some(cut) = path.iter().rposition(|entry| entry.compacted) {
+            if let Some(system) = path[..cut].iter().find(|entry| matches!(entry.message.role, Role::System))
+            {
+                total += weight(&system.message);
+            }
+            total += weight(&path[cut].message);
+            let kept = path[cut].tail.min(cut);
+            for entry in path[cut - kept..cut].iter().chain(&path[cut + 1..]) {
+                total += weight(&shown(entry, next_elided));
+            }
+        } else {
+            for entry in &path {
+                total += weight(&shown(entry, next_elided));
+            }
         }
-        Ok(tail)
+        Ok(total)
     }
 
     /// Evict oldest image payloads from the active context once live images
@@ -530,6 +559,34 @@ impl Session {
 /// said in the user's role.
 fn asked(entry: &Entry) -> bool {
     matches!(entry.message.role, Role::User) && entry.message.origin == crate::message::MessageOrigin::User
+}
+
+/// Keep a cut boundary from landing on a `Role::Tool` entry. If the cut sits
+/// inside the newest trailing `Assistant + Tool*` group (so stepping forward
+/// would drop every unseen tool result down to `tail = 0`), walk backward to
+/// include the matching `Assistant` call instead.
+fn align_tail(path: &[&Entry], mut tail: usize) -> usize {
+    if tail == 0 || !matches!(path[path.len() - tail].message.role, Role::Tool) {
+        return tail;
+    }
+    let trailing_only_tools =
+        path[path.len() - tail..].iter().all(|entry| matches!(entry.message.role, Role::Tool));
+    if trailing_only_tools {
+        while tail < path.len() {
+            let entry = path[path.len() - tail - 1];
+            if entry.compacted || matches!(entry.message.role, Role::System) {
+                break;
+            }
+            tail += 1;
+            if matches!(entry.message.role, Role::Assistant) {
+                return tail;
+            }
+        }
+    }
+    while tail > 0 && matches!(path[path.len() - tail].message.role, Role::Tool) {
+        tail -= 1;
+    }
+    tail
 }
 
 #[cfg(test)]

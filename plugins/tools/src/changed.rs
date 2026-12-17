@@ -50,7 +50,10 @@ fn changed(messages: &[Message]) -> BTreeSet<String> {
         .collect();
     let mut files = BTreeSet::new();
     for message in messages {
-        if matches!(message.role, Role::System)
+        let is_summary = matches!(message.role, Role::System)
+            || (matches!(message.role, Role::User)
+                && message.origin != elmee_core::message::MessageOrigin::User);
+        if is_summary
             && let Some((_, kept)) = message.content.as_deref().and_then(|text| text.split_once(HEADING))
         {
             files.extend(kept.lines().skip(1).map_while(|line| line.strip_prefix("- ")).map(str::to_owned));

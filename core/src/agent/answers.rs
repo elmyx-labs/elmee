@@ -84,22 +84,23 @@ impl Agent {
     }
 
     /// `Some` when this is one of the calls the loop answers itself.
-    pub(super) async fn answer<I: Interactor>(
+    pub(super) async fn answer<I: Interactor, F: FnMut(AgentEvent)>(
         &mut self,
         call: &ToolCall,
         interactor: &mut I,
+        on_event: &mut F,
     ) -> Option<String> {
         if !self.answers(call) {
             return None;
         }
         Some(match call.function.name.as_str() {
             ASK_USER => ask_user(call, interactor).await,
-            COMPACT_CONTEXT => self.compact_from_tool(call).await,
+            COMPACT_CONTEXT => self.compact_from_tool(call, on_event).await,
             _ => return None,
         })
     }
 
-    async fn compact_from_tool(&mut self, call: &ToolCall) -> String {
+    async fn compact_from_tool<F: FnMut(AgentEvent)>(&mut self, call: &ToolCall, on_event: &mut F) -> String {
         #[derive(serde::Deserialize)]
         struct Input {
             summary: String,
@@ -111,7 +112,12 @@ impl Agent {
             Err(error) => return format!("Error: invalid compact_context input: {error}"),
         };
         match self.compact_authored(input.summary, input.keep_last).await {
-            Ok(report) => report,
+            Ok((report, compacted)) => {
+                if let Some((notes, summary)) = compacted {
+                    on_event(AgentEvent::Compacted { notes, summary });
+                }
+                report
+            }
             Err(error) => format!("Error: compaction failed: {error}"),
         }
     }

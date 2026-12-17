@@ -103,6 +103,9 @@ pub struct Agent {
     /// Whether the last turn was ended by the step guard rather than by the
     /// agent finishing. A frontend reports the two differently.
     guarded: bool,
+    /// Consecutive identical failing tool batches `(signature, streak)` so a
+    /// stuck model cannot burn dozens of turns repeating the exact same error.
+    failed_loop: Option<(String, usize)>,
 }
 
 /// Whether a turn that produced no tool calls is the end of the work.
@@ -152,6 +155,7 @@ impl Agent {
             pending_barriers: Vec::new(),
             workspace,
             guarded: false,
+            failed_loop: None,
         })
     }
 
@@ -261,6 +265,7 @@ impl Agent {
             // A repeated finish-gate complaint may let one stuck turn end, but
             // that escape never carries into fresh user work.
             self.last_gate = None;
+            self.failed_loop = None;
             self.session.push(message)?;
         }
         if background_only && self.inject_background(interactor)? == 0 {
@@ -356,7 +361,11 @@ impl Agent {
                 }
             }
 
-            self.run_tools(turn.tool_calls, on_event, interactor).await?;
+            if let Some(stopped) = self.run_tools(turn.tool_calls, on_event, interactor).await? {
+                self.guarded = true;
+                self.session.push(Message::assistant_text(&stopped))?;
+                return Ok(stopped);
+            }
         }
 
         // Ending as an answer rather than an error, and recorded like one.
@@ -418,14 +427,46 @@ impl Agent {
         calls: Vec<crate::message::ToolCall>,
         on_event: &mut F,
         interactor: &mut I,
-    ) -> Result<()>
+    ) -> Result<Option<String>>
     where
         F: FnMut(AgentEvent) + Send,
         I: Interactor,
     {
-        // Tools are the only thing that writes, so this is the one moment
-        // application barriers must land: before the first external effect.
-        self.settle_barriers().await;
+        // Only settle working-tree barriers before tools that can write; pure
+        // read/control calls do not need a snapshot to stand before them.
+        if !calls.iter().all(|call| {
+            matches!(
+                call.function.name.as_str(),
+                "ask_user" | "compact_context" | "wait_agents" | "view_image"
+            )
+        }) {
+            self.settle_barriers().await;
+        }
+        let batch_sig = calls
+            .iter()
+            .map(|call| format!("{}:{}", call.function.name, call.function.arguments))
+            .collect::<Vec<_>>()
+            .join("\0");
+        let repeated_failures =
+            self.failed_loop.as_ref().filter(|(sig, _)| *sig == batch_sig).map_or(0, |(_, count)| *count);
+        if repeated_failures >= 2 {
+            let reason = format!(
+                "Error: repeated identical failing tool call detected ({repeated_failures}x) — stop retrying \
+                 the same arguments; inspect the previous error, change approach, or ask the user."
+            );
+            for call in calls {
+                answers::emit_tool(&call, reason.clone(), on_event, &mut self.session)?;
+            }
+            self.failed_loop = Some((batch_sig, repeated_failures + 1));
+            if repeated_failures >= 3 {
+                return Ok(Some(
+                    "Stopped because the model repeated the exact same failing tool call four times in a row. \
+                     Inspect the error above and say how you want to proceed."
+                        .into(),
+                ));
+            }
+            return Ok(None);
+        }
         // A pure plugin batch can overlap authorized reads. Classify without
         // executing anything so host/internal effects retain call order.
         let batchable = calls.len() > 1
@@ -433,6 +474,7 @@ impl Agent {
         let last = calls.len().saturating_sub(1);
         let mut refusals = Vec::new();
         let mut pictures = Vec::new();
+        let mut any_failed = false;
         if batchable {
             for call in &calls {
                 refusals.push(self.before_tool(call).await);
@@ -448,7 +490,10 @@ impl Agent {
         for (index, call) in calls.into_iter().enumerate() {
             // A loop-owned control call needs private turn state, so the loop
             // answers it before ordinary handlers run.
-            if let Some(result) = self.answer(&call, interactor).await {
+            if let Some(result) = self.answer(&call, interactor, on_event).await {
+                if answers::reported_failure(&result) {
+                    any_failed = true;
+                }
                 emit_tool(&call, result, on_event, &mut self.session)?;
                 continue;
             }
@@ -538,6 +583,9 @@ impl Agent {
                     }
                 }
             }
+            if !outcome.ok || crate::text::exit_status(&outcome.output).is_some_and(|code| code != 0) {
+                any_failed = true;
+            }
             // Frontends see the tool's own output — keeping its trailing exit
             // status intact — while model-only additions ride the session copy.
             on_event(AgentEvent::ToolEnd {
@@ -549,7 +597,8 @@ impl Agent {
             });
             outcome.output.push_str(&extra);
             if index == last {
-                outcome.output.push_str(&self.meter());
+                let meter = self.meter(outcome.output.len());
+                outcome.output.push_str(&meter);
             }
             self.session.push(Message::tool(call.id.clone(), outcome.output))?;
             if !outcome.images.is_empty() {
@@ -565,7 +614,12 @@ impl Agent {
             message.images = images;
             self.session.push(message)?;
         }
-        Ok(())
+        if any_failed {
+            self.failed_loop = Some((batch_sig, repeated_failures + 1));
+        } else {
+            self.failed_loop = None;
+        }
+        Ok(None)
     }
 
     /// The project's own say over a tool call, before it runs.
@@ -582,11 +636,20 @@ impl Agent {
 
     fn inject_background<I: Interactor>(&mut self, interactor: &mut I) -> Result<usize> {
         let events = interactor.background_events();
+        let ceiling = self.output_ceiling();
         let mut count = 0;
         let mut ids = Vec::with_capacity(events.len());
         for event in events {
             if !self.session.contains_event(&event.id) {
-                self.session.push(Message::background(event.id.clone(), event.prompt))?;
+                let prompt = if event.prompt.len() > ceiling {
+                    format!(
+                        "{}\n[background message shortened to fit this model's context]",
+                        crate::text::middle(&event.prompt, ceiling)
+                    )
+                } else {
+                    event.prompt
+                };
+                self.session.push(Message::background(event.id.clone(), prompt))?;
                 count += 1;
             }
             ids.push(event.id);

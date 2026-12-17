@@ -275,7 +275,9 @@ async fn every_step_ends_by_saying_how_full_the_context_is() {
         Session::memory(),
         &cwd,
     );
-    agent.compact_chars = 40_000;
+    // Low utilization stays quiet; once context passes half of compact_chars,
+    // the meter appears on the step's last tool result only.
+    agent.compact_chars = 800;
     let mut events = Vec::new();
     agent.run("write both".into(), &mut |event| events.push(event)).await.unwrap();
     let results: Vec<&str> = agent
@@ -287,7 +289,7 @@ async fn every_step_ends_by_saying_how_full_the_context_is() {
         .collect();
     assert_eq!(results.len(), 2);
     assert!(!results[0].contains("[context:"), "{results:?}");
-    assert!(results[1].contains("of 10000 tokens before older work is summarized]"), "{results:?}");
+    assert!(results[1].contains("of 200 tokens before older work is summarized]"), "{results:?}");
     let tool_ends: Vec<&str> = events
         .iter()
         .filter_map(|event| match event {
@@ -749,4 +751,78 @@ fn image_floor_evicts_oldest_pictures_past_high_water() {
     let remaining: usize = session.messages().iter().map(|m| m.images.len()).sum();
     assert_eq!(remaining, 2);
     assert!(session.messages()[0].content.as_deref().unwrap().contains("no longer attached"));
+}
+
+#[test]
+fn tail_length_preserves_trailing_tool_batch_and_exit_status_ignores_context_footer() {
+    let mut session = Session::memory();
+    session.push(Message::system("sys")).unwrap();
+    session.push(Message::user("run")).unwrap();
+    let mut ask = Message::assistant_text("");
+    ask.tool_calls = vec![ToolCall::new("1", "exec", "{}"), ToolCall::new("2", "exec", "{}")];
+    session.push(ask).unwrap();
+    session.push(Message::tool("1", "x".repeat(500))).unwrap();
+    session.push(Message::tool("2", "y".repeat(500))).unwrap();
+    // keep_chars is smaller than the trailing tool outputs: tail must still
+    // walk back to include their Assistant call rather than collapsing to 0.
+    assert_eq!(session.tail_length(200).unwrap(), 3);
+
+    let output = "boom\n[exit status: 2]\n<project_instructions path=\"a\">\nrule\n</project_instructions>\n[context: about 100 of 200 tokens before older work is summarized]";
+    assert_eq!(crate::text::exit_status(output), Some(2));
+}
+
+#[tokio::test]
+async fn parallel_compact_context_keeps_tool_call_pairing_intact_and_emits_compacted() {
+    let cwd = scratch("parallel-compact");
+    let write = ToolCall::new("w-1", "write", r#"{"path":"ok.txt","content":"hi"}"#);
+    let fold = ToolCall::new(
+        "c-1",
+        "compact_context",
+        serde_json::json!({ "summary": "## Done\nSaved ok.txt", "keep_last": 1 }).to_string(),
+    );
+    let mut plugins = stub_plugins(&cwd);
+    plugins
+        .install(ModelPlugin(MockProvider(Mutex::new(
+            [AssistantTurn::text("earlier"), calling(vec![write, fold]), AssistantTurn::text("all good")]
+                .into(),
+        ))))
+        .unwrap();
+    plugins.install(Session::memory()).unwrap();
+    let mut agent = Agent::new(plugins, 8, 40_000, "sys".into()).unwrap();
+    agent.run("step one".into(), &mut |_| {}).await.unwrap();
+    let mut compacted = false;
+    let answer = agent
+        .run("step two".into(), &mut |event| {
+            if matches!(event, AgentEvent::Compacted { .. }) {
+                compacted = true;
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(answer, "all good");
+    assert!(compacted, "compact_context must notify frontends via AgentEvent::Compacted");
+    assert!(agent.session.dangling_tool_calls().is_empty(), "tool call and tool results must stay paired");
+    fs::remove_dir_all(cwd).unwrap();
+}
+
+#[tokio::test]
+async fn doom_loop_breaker_stops_repeated_identical_failing_tool_calls() {
+    let cwd = scratch("doom-loop");
+    let bad = || ToolCall::new("bad", "missing_tool", r#"{"x":1}"#);
+    let mut agent = agent(
+        [
+            calling(vec![bad()]),
+            calling(vec![bad()]),
+            calling(vec![bad()]),
+            calling(vec![bad()]),
+            AssistantTurn::text("never reached"),
+        ],
+        Session::memory(),
+        &cwd,
+    );
+    agent.max_steps = 10;
+    let answer = agent.run("try".into(), &mut |_| {}).await.unwrap();
+    assert!(answer.contains("repeated the exact same failing tool call"), "{answer}");
+    assert!(agent.guarded);
+    fs::remove_dir_all(cwd).unwrap();
 }
