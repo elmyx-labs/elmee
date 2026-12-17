@@ -128,7 +128,7 @@ async fn a_child_is_this_binary_serving_the_protocol_with_the_role_before_the_gr
             let (runtime, _events) =
                 Runtime::new_at(&test_config(&base, "parent"), base.join("state")).unwrap();
             let args: Vec<String> = runtime
-                .child_args("agent-1", "worker", "test/model", Some("reviewer"))
+                .child_args("agent-1", "worker", "test/model", Some("reviewer"), &base)
                 .into_iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
@@ -138,6 +138,23 @@ async fn a_child_is_this_binary_serving_the_protocol_with_the_role_before_the_gr
             assert_eq!(at("--name").as_deref(), Some("worker"));
             assert_eq!(at("--agent-depth").as_deref(), Some("1"));
             assert!(at("--session").is_some_and(|path| path.ends_with("tasks/agent-1.jsonl")));
+
+            // Explicit cwd resolves relative/absolute directories and refuses missing or non-dir paths.
+            let sub = base.join("worktree-a");
+            fs::create_dir_all(&sub).unwrap();
+            let resolved = runtime.resolve_spawn_cwd(Some("worktree-a")).unwrap();
+            assert_eq!(resolved, sub.canonicalize().unwrap());
+            assert!(runtime.resolve_spawn_cwd(Some("does-not-exist")).is_err());
+            let file = base.join("file.txt");
+            fs::write(&file, "x").unwrap();
+            assert!(runtime.resolve_spawn_cwd(Some("file.txt")).is_err());
+            let sub_args: Vec<String> = runtime
+                .child_args("agent-2", "worker", "test/model", None, &resolved)
+                .into_iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let cwd_pos = sub_args.iter().position(|arg| arg == "--cwd").unwrap();
+            assert_eq!(sub_args[cwd_pos + 1], resolved.to_string_lossy());
             drop(runtime);
             let _ = fs::remove_dir_all(base);
         })
@@ -282,7 +299,7 @@ async fn a_child_that_dies_at_startup_is_reported_failed_with_its_stderr() {
                 "task-1".into(),
                 Task { view: view("task-1", "worker", "running", "starting"), stop: None, supervisor: None },
             );
-            runtime.run_child("task-1".into(), "worker".into(), "look".into(), child, stop_rx);
+            runtime.run_child("task-1".into(), "worker".into(), "look".into(), base.clone(), child, stop_rx);
 
             let view = settled(&runtime, "task-1").await;
             assert_eq!(view.status, "failed");
@@ -315,7 +332,7 @@ async fn a_child_that_stays_reachable_after_reporting_still_delivers_its_report(
                 "task-1".into(),
                 Task { view: view("task-1", "worker", "running", "starting"), stop: None, supervisor: None },
             );
-            runtime.run_child("task-1".into(), "worker".into(), "look".into(), child, stop_rx);
+            runtime.run_child("task-1".into(), "worker".into(), "look".into(), base.clone(), child, stop_rx);
 
             // Waiting for the child to exit before closing its stdin left
             // both sides idle forever, so the report is what proves the

@@ -47,6 +47,10 @@ pub(super) struct SpawnArgs {
     /// Another program entirely, declared by the project, in place of elmee.
     #[serde(default)]
     agent: Option<String>,
+    /// Optional working directory (e.g. a git worktree or subpackage); defaults
+    /// to the parent's working directory.
+    #[serde(default)]
+    cwd: Option<String>,
 }
 
 /// How long a stopped agent has to end on its own, and take what it started
@@ -278,6 +282,10 @@ impl Runtime {
         if let Some(refusal) = self.refuse_spawn(&args) {
             return refusal;
         }
+        let target_cwd = match self.resolve_spawn_cwd(args.cwd.as_deref()) {
+            Ok(cwd) => cwd,
+            Err(error) => return format!("Error: {error}"),
+        };
         // Resolved before anything is published, so a model nobody can serve,
         // a role nobody declared or an agent nobody named is a sentence the
         // caller can act on rather than a child that starts, fails a minute
@@ -333,12 +341,15 @@ impl Runtime {
         let (mut command, model) = match launch {
             Launch::Own { model, role } => {
                 let mut command = Command::new(std::env::current_exe().unwrap_or_else(|_| "elmee".into()));
-                command.args(self.child_args(&id, &name, &model, role.as_deref()));
+                command.args(self.child_args(&id, &name, &model, role.as_deref(), &target_cwd));
+                // Keep the child bound to the parent's mesh/mailbox even when
+                // launched in another directory (such as a sibling git worktree).
+                command.env("ELMEE_MESH_ROOT", &self.base);
                 (command, model)
             }
             Launch::Foreign { program, args, label } => {
                 let mut command = Command::new(program);
-                command.args(args).current_dir(&self.cwd);
+                command.args(args).current_dir(&target_cwd);
                 (command, label)
             }
         };
@@ -370,8 +381,11 @@ impl Runtime {
             self.foreign.insert(id.clone());
         }
         self.emit_snapshot();
-        self.run_child(id.clone(), name.clone(), task, child, stop_rx);
+        self.run_child(id.clone(), name.clone(), task, target_cwd.clone(), child, stop_rx);
         let mut result = serde_json::json!({"id":id,"name":name,"status":"running","model":model});
+        if args.cwd.is_some() {
+            result["cwd"] = serde_json::json!(target_cwd);
+        }
         if args.agent.is_none() {
             result["session"] = serde_json::json!(self.base.join("tasks").join(format!("{id}.jsonl")));
         }
@@ -410,19 +424,35 @@ impl Runtime {
     /// than a sequence of builder calls: the order is a security property and
     /// a test can read it. Its session file is named here so the transcript of
     /// a delegation is a record the project keeps.
+    fn resolve_spawn_cwd(&self, requested: Option<&str>) -> Result<PathBuf, String> {
+        let Some(raw) = requested.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Ok(self.cwd.clone());
+        };
+        let path = Path::new(raw);
+        let joined = if path.is_absolute() { path.to_path_buf() } else { self.cwd.join(path) };
+        let canonical = joined
+            .canonicalize()
+            .map_err(|error| format!("spawn_agent cwd `{raw}` is unavailable: {error}"))?;
+        if !canonical.is_dir() {
+            return Err(format!("spawn_agent cwd `{raw}` is not a directory"));
+        }
+        Ok(canonical)
+    }
+
     pub(super) fn child_args(
         &self,
         id: &str,
         name: &str,
         model: &str,
         role: Option<&str>,
+        cwd: &Path,
     ) -> Vec<std::ffi::OsString> {
         let mut args: Vec<std::ffi::OsString> = Vec::new();
         if let Some(role) = role {
             args.extend(["--role".into(), role.into()]);
         }
         args.extend(["--acp".into(), "--model".into(), model.into(), "--cwd".into()]);
-        args.push(self.cwd.clone().into());
+        args.push(cwd.to_path_buf().into());
         args.push("--session".into());
         args.push(self.base.join("tasks").join(format!("{id}.jsonl")).into());
         args.extend([
@@ -452,6 +482,7 @@ impl Runtime {
         id: String,
         name: String,
         task: String,
+        cwd: PathBuf,
         mut child: tokio::process::Child,
         mut stop: oneshot::Receiver<()>,
     ) {
@@ -467,7 +498,6 @@ impl Runtime {
         };
         let task_notify = self.task_notify.clone();
         let task_id = supervisor.id.clone();
-        let cwd = self.cwd.clone();
         let handle = tokio::task::spawn_local(async move {
             let stderr = child.stderr.take();
             let stderr_task = tokio::task::spawn_local(async move {
