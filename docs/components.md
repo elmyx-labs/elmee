@@ -236,8 +236,12 @@ or history.
 
 The host driver hands the kernel a snapshot as work owed with each prompt;
 the kernel begins it before the turn's first tool, and a turn that calls none
-never starts `git`. Old snapshot index copies beyond the newest fifty per
-workspace are pruned opportunistically with `git gc --auto`.
+never starts `git`. Snapshotting is bounded by a five-second timeout with
+`kill_on_drop`, disables itself for the rest of the session on timeout, and
+skips filesystem roots, `$HOME`, non-git container folders holding nested git
+repositories, and untracked trees above the file/byte budget. Old snapshot index
+copies beyond the newest fifty per workspace are pruned opportunistically with
+`git gc --auto`.
 
 ### `plugins/paths`
 

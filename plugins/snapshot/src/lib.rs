@@ -19,19 +19,43 @@
 //! several milliseconds of starting up, in front of the first tool of every
 //! turn — to give a name to something a file copy already names.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use tokio::process::Command;
 
 /// Cap kept index copies per workspace so long-lived projects never accumulate
 /// unbounded snapshot files or loose git objects on disk.
 const MAX_KEPT_SNAPSHOTS: usize = 50;
+/// Snapshots are a convenience before a turn's first tool, never a reason to
+/// stall a session or copy gigabytes into `~/.elmee/snapshots`.
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
+const RESTORE_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_UNTRACKED_FILES: usize = 5_000;
+const MAX_UNTRACKED_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Snapshots {
     git_dir: PathBuf,
     cwd: PathBuf,
     roots: Vec<Snapshots>,
+    /// Shared across turns of one session: once a directory proves too large
+    /// or times out, later turns skip snapshotting immediately instead of
+    /// stalling again.
+    disabled: Arc<AtomicBool>,
+}
+
+enum GitOutcome {
+    Ok(String),
+    Failed,
+    TimedOut,
 }
 
 pub use elmee_core::Pending;
@@ -44,6 +68,7 @@ impl Snapshots {
             git_dir: root.join(format!(".elmee/snapshots/{hash:016x}")),
             cwd: cwd.to_owned(),
             roots: Vec::new(),
+            disabled: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -58,17 +83,43 @@ impl Snapshots {
     /// Run git against the store, reading and writing `index` as its index:
     /// the store's own to look at the tree, a snapshot to say what it held.
     async fn git(&self, index: &Path, args: &[&str]) -> Option<String> {
-        let output = Command::new("git")
+        match self.git_timed(index, args, SNAPSHOT_TIMEOUT).await {
+            GitOutcome::Ok(stdout) => Some(stdout),
+            GitOutcome::Failed | GitOutcome::TimedOut => None,
+        }
+    }
+
+    async fn git_timed(&self, index: &Path, args: &[&str], timeout: Duration) -> GitOutcome {
+        let Ok(child) = Command::new("git")
             .arg("--git-dir")
             .arg(&self.git_dir)
             .arg("--work-tree")
             .arg(&self.cwd)
             .args(args)
             .env("GIT_INDEX_FILE", index)
-            .output()
-            .await
-            .ok()?;
-        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+        else {
+            return GitOutcome::Failed;
+        };
+        match tokio::time::timeout(timeout, child.wait_with_output()).await {
+            Ok(Ok(output)) if output.status.success() => {
+                GitOutcome::Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            }
+            Ok(_) => GitOutcome::Failed,
+            Err(_) => {
+                // `kill_on_drop(true)` terminated the hung `git` child when
+                // `wait_with_output` was dropped; remove any stale lock file it
+                // left behind.
+                let mut lock = index.as_os_str().to_os_string();
+                lock.push(".lock");
+                let _ = std::fs::remove_file(lock);
+                GitOutcome::TimedOut
+            }
+        }
     }
 
     fn index(&self) -> PathBuf {
@@ -95,8 +146,33 @@ impl Snapshots {
 
     /// Bring the store's index up to the tree as it stands.
     async fn scan(&self) -> Option<()> {
+        if self.disabled.load(Ordering::Relaxed) {
+            return None;
+        }
+        if !eligible_to_snapshot(&self.cwd) {
+            if !self.disabled.swap(true, Ordering::Relaxed) {
+                elmee_core::diagnostic!(
+                    "elmee: snapshots skipped for {} (system root, nested git repos, or large untracked tree)",
+                    self.cwd.display()
+                );
+            }
+            return None;
+        }
         self.ensure_store().await?;
-        self.git(&self.index(), &["add", "--all"]).await.map(|_| ())
+        match self.git_timed(&self.index(), &["add", "--all"], SNAPSHOT_TIMEOUT).await {
+            GitOutcome::Ok(_) => Some(()),
+            GitOutcome::TimedOut => {
+                if !self.disabled.swap(true, Ordering::Relaxed) {
+                    elmee_core::diagnostic!(
+                        "elmee: snapshots disabled for {} after timing out ({}s)",
+                        self.cwd.display(),
+                        SNAPSHOT_TIMEOUT.as_secs()
+                    );
+                }
+                None
+            }
+            GitOutcome::Failed => None,
+        }
     }
 
     /// Recording the tree, as work owed before anything writes to it and not
@@ -214,8 +290,24 @@ impl Snapshots {
         })?;
         for ((_, name), root) in snapshots.iter().zip(&roots) {
             let failed = || format!("cannot restore snapshot {name} in {}", root.cwd.display());
-            let tree = root.git(&root.snapshot(name), &["write-tree"]).await.ok_or_else(failed)?;
-            root.git(&root.index(), &["read-tree", "-u", "--reset", &tree]).await.ok_or_else(failed)?;
+            let timed_out = || {
+                format!(
+                    "restoring snapshot {name} in {} timed out after {}s",
+                    root.cwd.display(),
+                    RESTORE_TIMEOUT.as_secs()
+                )
+            };
+            let tree = match root.git_timed(&root.snapshot(name), &["write-tree"], RESTORE_TIMEOUT).await {
+                GitOutcome::Ok(tree) => tree,
+                GitOutcome::TimedOut => return Err(timed_out()),
+                GitOutcome::Failed => return Err(failed()),
+            };
+            match root.git_timed(&root.index(), &["read-tree", "-u", "--reset", &tree], RESTORE_TIMEOUT).await
+            {
+                GitOutcome::Ok(_) => {}
+                GitOutcome::TimedOut => return Err(timed_out()),
+                GitOutcome::Failed => return Err(failed()),
+            }
         }
         Ok(left)
     }
@@ -230,6 +322,58 @@ impl elmee_core::Plugin for Snapshots {
         registry.provide_service(std::rc::Rc::new(self));
         Ok(())
     }
+}
+
+/// Never snapshot filesystem roots, `$HOME`, multi-repo container folders
+/// (such as `~/work`), or untracked trees above the file/byte ceiling —
+/// otherwise `git add --all` copies gigabytes into `~/.elmee/snapshots` and
+/// freezes the turn before the first tool runs.
+fn eligible_to_snapshot(cwd: &Path) -> bool {
+    if cwd.parent().is_none() {
+        return false;
+    }
+    if std::env::var_os("HOME").is_some_and(|home| Path::new(&home) == cwd) {
+        return false;
+    }
+    if has_git_root(cwd) {
+        return true;
+    }
+    within_budget(cwd, MAX_UNTRACKED_FILES, MAX_UNTRACKED_BYTES)
+}
+
+fn has_git_root(cwd: &Path) -> bool {
+    cwd.ancestors().any(|dir| dir.join(".git").exists())
+}
+
+fn within_budget(root: &Path, max_files: usize, max_bytes: u64) -> bool {
+    let mut stack = vec![root.to_path_buf()];
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                let path = entry.path();
+                // A non-git folder containing git repositories is a workspace
+                // container (`~/work`, `~/src`), not one project tree.
+                if path.join(".git").exists() {
+                    return false;
+                }
+                stack.push(path);
+            } else if kind.is_file() {
+                files += 1;
+                bytes = bytes.saturating_add(entry.metadata().map_or(0, |meta| meta.len()));
+                if files > max_files || bytes > max_bytes {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -324,5 +468,32 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), MAX_KEPT_SNAPSHOTS);
         let _ = std::fs::remove_dir_all(&snapshots.git_dir);
         let _ = std::fs::remove_dir_all(cwd);
+    }
+
+    #[tokio::test]
+    async fn non_git_workspace_containing_nested_git_repos_skips_snapshotting() {
+        let cwd = std::env::temp_dir().join(elmee_core::unique("workspace-container"));
+        std::fs::create_dir_all(cwd.join("project-a/.git")).unwrap();
+        std::fs::write(cwd.join("project-a/main.rs"), "fn main() {}\n").unwrap();
+        let snapshots = Snapshots::new(&cwd);
+        let _ = std::fs::remove_dir_all(&snapshots.git_dir);
+        assert!(snapshots.take().await.is_none());
+        assert!(!snapshots.git_dir.exists(), "must skip before creating a snapshot store");
+        let _ = std::fs::remove_dir_all(cwd);
+    }
+
+    #[test]
+    fn non_git_budget_and_system_roots_guard_against_runaway_snapshots() {
+        assert!(!eligible_to_snapshot(Path::new("/")));
+        if let Some(home) = std::env::var_os("HOME") {
+            assert!(!eligible_to_snapshot(Path::new(&home)));
+        }
+        let dir = std::env::temp_dir().join(elmee_core::unique("budget-guard"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.bin"), vec![0_u8; 64]).unwrap();
+        assert!(within_budget(&dir, 10, 100));
+        assert!(!within_budget(&dir, 0, 100), "exceeding file cap disables snapshotting");
+        assert!(!within_budget(&dir, 10, 32), "exceeding byte cap disables snapshotting");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

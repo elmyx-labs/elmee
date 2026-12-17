@@ -524,15 +524,34 @@ fn handle_terminal_event(app: &mut App, worker: &Handle, event: Event) {
         app.menu_index = 0; // editing restarts the selection
         if app.editor.text().contains('@') && app.wants_files() {
             // One listing per session, started on the first mention and
-            // answered whenever it is ready.
+            // bounded in time so an ignored-free mega-directory never leaves
+            // a runaway `rg` behind.
             let (report, cwd) = (worker.report.clone(), app.cwd.clone());
             tokio::task::spawn_local(async move {
-                let listing = tokio::process::Command::new("rg")
+                let outcome = match tokio::process::Command::new("rg")
                     .args(["--files", "--color", "never"])
                     .current_dir(&cwd)
-                    .output()
-                    .await;
-                let _ = report.send(files_outcome(listing));
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                {
+                    Ok(child) => match tokio::time::timeout(
+                        Duration::from_secs(3),
+                        child.wait_with_output(),
+                    )
+                    .await
+                    {
+                        Ok(listing) => files_outcome(listing),
+                        Err(_) => Out::Info(
+                            "file completion skipped: directory listing timed out after 3s — type paths directly"
+                                .into(),
+                        ),
+                    },
+                    Err(error) => files_outcome(Err(error)),
+                };
+                let _ = report.send(outcome);
             });
         }
     }
