@@ -12,12 +12,23 @@ use crossterm::event::KeyCode;
 /// Enough for months of ordinary use without letting a prompt containing a
 /// pasted file turn the per-user history into an unbounded database.
 const HISTORY_LIMIT: usize = 1_000;
+const UNDO_LIMIT: usize = 64;
 const LOCK_STALE_AFTER: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum EditKind {
+    #[default]
+    Other,
+    Insert,
+    Delete,
+}
 
 #[derive(Default)]
 pub struct Editor {
     text: String,
     cursor: usize,
+    undo: Vec<(String, usize)>,
+    last_edit: EditKind,
     history: Vec<String>,
     history_pos: Option<usize>,
     /// What had been typed when history was entered.
@@ -135,13 +146,16 @@ impl Editor {
     }
 
     /// Deduplicated matches, newest first — one list shared by display and selection
-    /// so Ctrl+R always accepts the entry it highlighted.
+    /// so Ctrl+R always accepts the entry it highlighted. Matching is case-insensitive.
     fn search_entries(&self, query: &str) -> Vec<&str> {
+        let needle = query.to_lowercase();
         let mut seen = std::collections::HashSet::new();
         self.history
             .iter()
             .rev()
-            .filter(|entry| entry.contains(query) && seen.insert(entry.as_str()))
+            .filter(|entry| {
+                (needle.is_empty() || entry.to_lowercase().contains(&needle)) && seen.insert(entry.as_str())
+            })
             .map(String::as_str)
             .collect()
     }
@@ -172,13 +186,14 @@ impl Editor {
             return true;
         }
         // A word is what Alt and Ctrl make of an arrow, and what Alt makes of
-        // Backspace — the bindings every shell and editor share.
+        // Backspace/D — the bindings every shell and editor share.
         if (alt || control) && matches!(code, KeyCode::Left | KeyCode::Right | KeyCode::Backspace)
-            || alt && matches!(code, KeyCode::Char('b' | 'f'))
+            || alt && matches!(code, KeyCode::Char('b' | 'f' | 'd'))
         {
             match code {
                 KeyCode::Left | KeyCode::Char('b') => self.word_left(),
                 KeyCode::Right | KeyCode::Char('f') => self.word_right(),
+                KeyCode::Char('d') => self.kill_word_forward(),
                 _ => self.kill_word(),
             }
             return true;
@@ -189,6 +204,7 @@ impl Editor {
             (true, KeyCode::Char('u')) => self.kill_to_start(),
             (true, KeyCode::Char('k')) => self.kill_to_end(),
             (true, KeyCode::Char('w')) => self.kill_word(),
+            (true, KeyCode::Char('z' | '_')) => self.undo(),
             (false, KeyCode::Char(character)) if !alt => self.insert(character),
             (_, KeyCode::Left) => self.left(),
             (_, KeyCode::Right) => self.right(),
@@ -210,9 +226,11 @@ impl Editor {
 
     /// Replace the last `len` bytes before the cursor.
     pub fn splice_before_cursor(&mut self, len: usize, text: &str) {
+        self.push_undo();
         let start = self.cursor.saturating_sub(len);
         self.text.replace_range(start..self.cursor, text);
         self.cursor = start + text.len();
+        self.last_edit = EditKind::Other;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -231,6 +249,8 @@ impl Editor {
     pub fn take(&mut self) -> String {
         let text = std::mem::take(&mut self.text);
         self.cursor = 0;
+        self.undo.clear();
+        self.last_edit = EditKind::Other;
         self.history_pos = None;
         if !text.trim().is_empty() {
             if self.history.last() != Some(&text) {
@@ -247,71 +267,127 @@ impl Editor {
         text
     }
 
-    /// Replace the whole text (used by Tab command completion).
+    /// Replace the whole text (used by Tab command completion and external editor).
     pub fn replace(&mut self, text: &str) {
+        if self.text != text {
+            self.push_undo();
+        }
         self.text = text.to_owned();
         self.cursor = self.text.len();
         self.history_pos = None;
+        self.last_edit = EditKind::Other;
     }
 
     pub fn clear(&mut self) {
+        if !self.text.is_empty() {
+            self.push_undo();
+        }
         self.text.clear();
         self.cursor = 0;
         self.history_pos = None;
+        self.last_edit = EditKind::Other;
+    }
+
+    pub fn undo(&mut self) {
+        if let Some((text, cursor)) = self.undo.pop() {
+            self.text = text;
+            self.cursor = cursor.min(self.text.len());
+            self.history_pos = None;
+            self.last_edit = EditKind::Other;
+        }
+    }
+
+    fn push_undo(&mut self) {
+        if self.undo.last().is_some_and(|(text, cursor)| *text == self.text && *cursor == self.cursor) {
+            return;
+        }
+        self.undo.push((self.text.clone(), self.cursor));
+        if self.undo.len() > UNDO_LIMIT {
+            self.undo.remove(0);
+        }
     }
 
     pub fn insert(&mut self, character: char) {
+        if self.last_edit != EditKind::Insert || character.is_whitespace() {
+            self.push_undo();
+        }
         self.text.insert(self.cursor, character);
         self.cursor += character.len_utf8();
+        self.last_edit = EditKind::Insert;
     }
 
     pub fn insert_str(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.push_undo();
         self.text.insert_str(self.cursor, text);
         self.cursor += text.len();
+        self.last_edit = EditKind::Other;
     }
 
     pub fn backspace(&mut self) {
         if let Some(previous) = self.previous_boundary() {
+            if self.last_edit != EditKind::Delete {
+                self.push_undo();
+            }
             self.text.replace_range(previous..self.cursor, "");
             self.cursor = previous;
+            self.last_edit = EditKind::Delete;
         }
     }
 
     pub fn delete(&mut self) {
         if let Some(next) = self.next_boundary() {
+            if self.last_edit != EditKind::Delete {
+                self.push_undo();
+            }
             self.text.replace_range(self.cursor..next, "");
+            self.last_edit = EditKind::Delete;
         }
     }
 
     pub fn left(&mut self) {
         if let Some(previous) = self.previous_boundary() {
             self.cursor = previous;
+            self.last_edit = EditKind::Other;
         }
     }
 
     pub fn right(&mut self) {
         if let Some(next) = self.next_boundary() {
             self.cursor = next;
+            self.last_edit = EditKind::Other;
         }
     }
 
     pub fn home(&mut self) {
         self.cursor = self.line_start();
+        self.last_edit = EditKind::Other;
     }
 
     pub fn end(&mut self) {
         self.cursor = self.line_end();
+        self.last_edit = EditKind::Other;
     }
 
     pub fn kill_to_end(&mut self) {
         let end = self.line_end();
-        self.text.replace_range(self.cursor..end, "");
+        if end > self.cursor {
+            self.push_undo();
+            self.text.replace_range(self.cursor..end, "");
+            self.last_edit = EditKind::Other;
+        }
     }
 
     pub fn kill_to_start(&mut self) {
         let start = self.line_start();
-        self.text.replace_range(start..self.cursor, "");
-        self.cursor = start;
+        if self.cursor > start {
+            self.push_undo();
+            self.text.replace_range(start..self.cursor, "");
+            self.cursor = start;
+            self.last_edit = EditKind::Other;
+        }
     }
 
     /// To the start of this word, or of the one before if already there. A
@@ -324,6 +400,7 @@ impl Editor {
             .rev()
             .find(|(_, character)| !is_word(*character))
             .map_or(0, |(at, character)| at + character.len_utf8());
+        self.last_edit = EditKind::Other;
     }
 
     /// To the end of this word, or of the next if already there.
@@ -333,6 +410,7 @@ impl Editor {
         let word =
             after[skipped..].find(|character: char| !is_word(character)).unwrap_or(after.len() - skipped);
         self.cursor += skipped + word;
+        self.last_edit = EditKind::Other;
     }
 
     pub fn kill_word(&mut self) {
@@ -345,8 +423,27 @@ impl Editor {
                 .rev()
                 .find(|(_, character)| character.is_whitespace())
                 .map_or(0, |(at, character)| at + character.len_utf8());
-        self.text.replace_range(word_start..self.cursor, "");
-        self.cursor = word_start;
+        if word_start < self.cursor {
+            self.push_undo();
+            self.text.replace_range(word_start..self.cursor, "");
+            self.cursor = word_start;
+            self.last_edit = EditKind::Other;
+        }
+    }
+
+    /// Alt+D: delete from the cursor to the end of the current or next word.
+    pub fn kill_word_forward(&mut self) {
+        let end = self.line_end();
+        let after = &self.text[self.cursor..end];
+        let skipped = after.len() - after.trim_start_matches(|character: char| !is_word(character)).len();
+        let word =
+            after[skipped..].find(|character: char| !is_word(character)).unwrap_or(after.len() - skipped);
+        let kill_end = self.cursor + skipped + word;
+        if kill_end > self.cursor {
+            self.push_undo();
+            self.text.replace_range(self.cursor..kill_end, "");
+            self.last_edit = EditKind::Other;
+        }
     }
 
     /// Move up a line; on the first line, park at its start, and only then
@@ -793,5 +890,31 @@ mod tests {
         assert_eq!(shown[selected], "alpha one");
         editor.search_accept();
         assert_eq!(editor.text(), "alpha one");
+    }
+
+    #[test]
+    fn reverse_search_is_case_insensitive_and_undo_recovers_kills_and_alt_d() {
+        let mut editor = Editor::default();
+        for prompt in ["Fix Parser Bug", "run cargo test"] {
+            editor.insert_str(prompt);
+            editor.take();
+        }
+        editor.search_step();
+        editor.paste_search("parser");
+        assert_eq!(editor.search_state(), Some(("parser", "Fix Parser Bug")));
+        editor.search_accept();
+        assert_eq!(editor.text(), "Fix Parser Bug");
+
+        // Alt+D deletes forward by word and Ctrl+Z undoes destructive edits.
+        editor.home();
+        editor.handle_key(KeyCode::Char('d'), false, true);
+        assert_eq!(editor.text(), " Parser Bug");
+        editor.handle_key(KeyCode::Char('z'), true, false);
+        assert_eq!(editor.text(), "Fix Parser Bug");
+
+        editor.clear();
+        assert_eq!(editor.text(), "");
+        editor.handle_key(KeyCode::Char('_'), true, false);
+        assert_eq!(editor.text(), "Fix Parser Bug");
     }
 }

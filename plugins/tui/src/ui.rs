@@ -181,16 +181,28 @@ fn menu_lines(app: &App, budget: usize) -> Vec<Line> {
         } else {
             (" ", Style::default().fg(t().muted))
         };
-        // The typed part in bold, so a row says why it is in the list —
-        // which is the whole question when eight of them share a prefix.
-        let matched = item.matched.min(item.value.len());
+        // Highlight the exact matched span so a row says why it is in the list,
+        // whether it matched at the start of a /command or inside a @file path.
+        let start = item.matched_start.min(item.value.len());
+        let end = item.matched_end.clamp(start, item.value.len());
         let padding = 13usize.saturating_sub(item.value.chars().count() + 1);
-        Line::from(vec![
-            Span::styled(marker.to_owned(), style),
-            Span::styled(item.value[..matched].to_owned(), style.add_modifier(Modifier::BOLD)),
-            Span::styled(format!("{}{:padding$}", &item.value[matched..], "", padding = padding), style),
-            Span::styled(format!(" {}", item.description), Style::default().fg(t().muted)),
-        ])
+        let match_style = if index == selected {
+            style.add_modifier(Modifier::UNDERLINED)
+        } else {
+            Style::default().fg(t().accent).add_modifier(Modifier::BOLD)
+        };
+        let mut spans = vec![Span::styled(marker.to_owned(), style)];
+        if start > 0 {
+            spans.push(Span::styled(item.value[..start].to_owned(), style));
+        }
+        if end > start {
+            spans.push(Span::styled(item.value[start..end].to_owned(), match_style));
+        }
+        spans.push(Span::styled(format!("{}{:padding$}", &item.value[end..], "", padding = padding), style));
+        if !item.description.is_empty() {
+            spans.push(Span::styled(format!(" {}", item.description), Style::default().fg(t().muted)));
+        }
+        Line::from(spans)
     }));
     rows
 }
@@ -245,16 +257,16 @@ fn search_row(entry: &str, query: &str, selected: bool, width: usize) -> Line {
         ("  ", Style::default().fg(t().muted))
     };
     let flat = entry.replace('\n', " ⏎ ");
-    let at = flat.find(query).filter(|_| !query.is_empty());
+    let at = super::app::find_case_insensitive(&flat, query);
     let mut spans = vec![Span::styled(marker.to_owned(), rest)];
     match at {
-        Some(at) => {
-            spans.push(Span::styled(flat[..at].to_owned(), rest));
+        Some((start, end)) => {
+            spans.push(Span::styled(flat[..start].to_owned(), rest));
             spans.push(Span::styled(
-                flat[at..at + query.len()].to_owned(),
+                flat[start..end].to_owned(),
                 Style::default().fg(t().warning).add_modifier(Modifier::BOLD),
             ));
-            spans.push(Span::styled(flat[at + query.len()..].to_owned(), rest));
+            spans.push(Span::styled(flat[end..].to_owned(), rest));
         }
         None => spans.push(Span::styled(flat, rest)),
     }

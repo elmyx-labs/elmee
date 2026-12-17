@@ -144,10 +144,22 @@ impl Picker {
         }
     }
 
-    /// The rows the filter leaves, in their own order.
+    /// The rows the filter leaves, in their own order. Space-separated tokens
+    /// all match case-insensitively anywhere in the label or value, so "qwen 27b"
+    /// finds `lmstudio/qwen3.8-27b-mlx`.
     pub fn shown(&self) -> Vec<&(String, String)> {
-        let wanted = self.filter.to_lowercase();
-        self.items.iter().filter(|(_, label)| label.to_lowercase().contains(&wanted)).collect()
+        let tokens: Vec<String> = self.filter.split_whitespace().map(str::to_lowercase).collect();
+        if tokens.is_empty() {
+            return self.items.iter().collect();
+        }
+        self.items
+            .iter()
+            .filter(|(value, label)| {
+                let hay_label = label.to_lowercase();
+                let hay_value = value.to_lowercase();
+                tokens.iter().all(|token| hay_label.contains(token) || hay_value.contains(token))
+            })
+            .collect()
     }
 
     /// Type into, or erase from, the filter; the selection starts over.
@@ -159,10 +171,23 @@ impl Picker {
         self.index = 0;
     }
 
+    pub fn clear_filter(&mut self) {
+        self.filter.clear();
+        self.index = 0;
+    }
+
     pub fn move_by(&mut self, delta: isize) {
         let len = self.shown().len() as isize;
         if len > 0 {
             self.index = ((self.index as isize + delta % len + len) % len) as usize;
+        }
+    }
+
+    /// Move without wrapping (used by PageUp/PageDown/Home/End).
+    pub fn move_clamped(&mut self, delta: isize) {
+        let len = self.shown().len();
+        if len > 0 {
+            self.index = self.index.saturating_add_signed(delta).min(len - 1);
         }
     }
 
@@ -274,6 +299,8 @@ pub struct App {
     pub panel: Option<Panel>,
     pub confirmation: Option<(Confirm, Instant)>,
     pub should_quit: bool,
+    /// Set by Ctrl+G to suspend the TUI and edit the draft in `$VISUAL`/`$EDITOR`.
+    pub open_external_editor: bool,
     /// Set by /clear. The event loop scrolls the screen away and redraws from
     /// nothing; the scrollback keeps what was there, because it belongs to the
     /// user and not to us.
@@ -327,6 +354,7 @@ impl App {
             panel: None,
             confirmation: None,
             should_quit: false,
+            open_external_editor: false,
             clear_screen: false,
             after_clear: Vec::new(),
             recorded: Vec::new(),
@@ -758,7 +786,8 @@ impl App {
                             .into_iter()
                             .filter(|(value, _)| value.starts_with(partial) && value != partial)
                             .map(|(value, description)| Candidate {
-                                matched: partial.len(),
+                                matched_start: 0,
+                                matched_end: partial.len(),
                                 value,
                                 description,
                             })
@@ -772,7 +801,8 @@ impl App {
                         .iter()
                         .filter(|command| command.name.starts_with(rest) && command.name != rest)
                         .map(|command| Candidate {
-                            matched: rest.len() + 1,
+                            matched_start: 0,
+                            matched_end: rest.len() + 1,
                             value: format!(
                                 "/{}{}",
                                 command.name,
@@ -785,22 +815,39 @@ impl App {
             });
         }
         let prefix = mention_prefix(typing)?;
-        Some(Completion {
-            replacing: prefix.len() + 1,
-            items: self
-                .files
+        let items = if prefix.is_empty() {
+            self.files
                 .iter()
-                .filter(|path| path.contains(prefix))
                 .take(50)
                 .map(|path| Candidate {
-                    // Bold where it matched, which for a path is wherever the
-                    // typed fragment turned up rather than always the front.
-                    matched: 0,
+                    matched_start: 0,
+                    matched_end: 0,
                     value: format!("@{path}"),
                     description: String::new(),
                 })
-                .collect(),
-        })
+                .collect()
+        } else {
+            let mut scored: Vec<(u8, usize, &str, usize, usize)> = self
+                .files
+                .iter()
+                .filter_map(|path| {
+                    let (tier, start, end) = score_path(path, prefix)?;
+                    Some((tier, path.len(), path.as_str(), start, end))
+                })
+                .collect();
+            scored.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+            scored
+                .into_iter()
+                .take(50)
+                .map(|(_, _, path, start, end)| Candidate {
+                    matched_start: start,
+                    matched_end: end,
+                    value: format!("@{path}"),
+                    description: String::new(),
+                })
+                .collect()
+        };
+        Some(Completion { replacing: prefix.len() + 1, items })
     }
 
     /// Move the menu selection up (-1) or down (+1), wrapping around.
@@ -866,14 +913,78 @@ impl App {
 /// What was being typed, over how many files, and what it completed to.
 type Remembered = (String, usize, Option<Rc<Completion>>);
 
-/// One thing the menu can put in, and how much of it the person already typed.
+/// One thing the menu can put in, and the byte range in `value` that the
+/// typing matched so the menu can highlight *why* a row is listed.
 #[derive(Clone)]
 pub(super) struct Candidate {
     pub value: String,
     pub description: String,
-    /// Bytes at the front of `value` that the typing accounts for, so the menu
-    /// can show *why* a row is in it. Zero where the match was not at the front.
-    pub matched: usize,
+    pub matched_start: usize,
+    pub matched_end: usize,
+}
+
+/// Rank a project path against a `@` mention query: basename prefix beats
+/// basename substring, which beats full-path substring, which beats fuzzy
+/// subsequence. Highlight byte offsets include the leading `@`.
+fn score_path(path: &str, query: &str) -> Option<(u8, usize, usize)> {
+    let basename = path.rsplit('/').next().unwrap_or(path);
+    let base_offset = path.len() - basename.len();
+    if let Some((start, end)) = find_case_insensitive(basename, query) {
+        let tier = if start == 0 { 0 } else { 1 };
+        return Some((tier, 1 + base_offset + start, 1 + base_offset + end));
+    }
+    if let Some((start, end)) = find_case_insensitive(path, query) {
+        return Some((2, 1 + start, 1 + end));
+    }
+    is_subsequence_ci(path, query).then_some((3, 0, 0))
+}
+
+/// Find the first case-insensitive occurrence of `needle` in `haystack`,
+/// returning valid UTF-8 byte offsets into `haystack`.
+pub(super) fn find_case_insensitive(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    if needle.is_empty() {
+        return None;
+    }
+    let needle_chars: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    let hay_chars: Vec<(usize, char)> = haystack.char_indices().collect();
+    for start_idx in 0..hay_chars.len() {
+        let mut needle_pos = 0;
+        let mut idx = start_idx;
+        while idx < hay_chars.len() && needle_pos < needle_chars.len() {
+            let mut matched = true;
+            for lower in hay_chars[idx].1.to_lowercase() {
+                if needle_chars.get(needle_pos) == Some(&lower) {
+                    needle_pos += 1;
+                } else {
+                    matched = false;
+                    break;
+                }
+            }
+            if !matched {
+                break;
+            }
+            idx += 1;
+        }
+        if needle_pos == needle_chars.len() {
+            let start_byte = hay_chars[start_idx].0;
+            let end_byte = if idx < hay_chars.len() { hay_chars[idx].0 } else { haystack.len() };
+            return Some((start_byte, end_byte));
+        }
+    }
+    None
+}
+
+fn is_subsequence_ci(haystack: &str, needle: &str) -> bool {
+    let mut want = needle.chars().flat_map(char::to_lowercase).peekable();
+    for ch in haystack.chars().flat_map(char::to_lowercase) {
+        if want.peek() == Some(&ch) {
+            want.next();
+            if want.peek().is_none() {
+                return true;
+            }
+        }
+    }
+    want.peek().is_none()
 }
 
 pub(super) struct Completion {

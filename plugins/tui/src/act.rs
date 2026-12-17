@@ -38,10 +38,15 @@ pub(super) fn carry_out(
         | Intent::DialogToggle => in_dialog(app, worker, intent),
         Intent::PickerUp
         | Intent::PickerDown
+        | Intent::PickerPageUp
+        | Intent::PickerPageDown
+        | Intent::PickerHome
+        | Intent::PickerEnd
         | Intent::PickerCancel
         | Intent::PickerAccept
         | Intent::PickerType(_)
-        | Intent::PickerErase => {
+        | Intent::PickerErase
+        | Intent::PickerClearFilter => {
             in_picker(app, worker, intent);
         }
         Intent::Submit => submit(app, worker),
@@ -74,7 +79,37 @@ fn in_picker(app: &mut App, worker: &Handle, intent: Intent) {
     match intent {
         Intent::PickerUp => return app.picker_move(-1),
         Intent::PickerDown => return app.picker_move(1),
+        Intent::PickerPageUp => {
+            if let Some(picker) = &mut app.picker {
+                picker.move_clamped(-8);
+            }
+            return;
+        }
+        Intent::PickerPageDown => {
+            if let Some(picker) = &mut app.picker {
+                picker.move_clamped(8);
+            }
+            return;
+        }
+        Intent::PickerHome => {
+            if let Some(picker) = &mut app.picker {
+                picker.index = 0;
+            }
+            return;
+        }
+        Intent::PickerEnd => {
+            if let Some(picker) = &mut app.picker {
+                picker.move_clamped(isize::MAX / 2);
+            }
+            return;
+        }
         Intent::PickerCancel => return app.picker = None,
+        Intent::PickerClearFilter => {
+            if let Some(picker) = &mut app.picker {
+                picker.clear_filter();
+            }
+            return;
+        }
         Intent::PickerType(_) | Intent::PickerErase => {
             let typed = if let Intent::PickerType(character) = intent { Some(character) } else { None };
             if let Some(picker) = &mut app.picker {
@@ -146,6 +181,7 @@ fn while_editing(app: &mut App, worker: &Handle, mode: Mode, intent: Intent, key
             }
         }
         Intent::ClearDraft => app.editor.clear(),
+        Intent::OpenEditor => app.open_external_editor = true,
         Intent::QuitIfEmpty if app.editor.is_empty() => app.should_quit = true,
         Intent::Newline => app.editor.insert('\n'),
         Intent::Indent => app.editor.insert_str("  "),

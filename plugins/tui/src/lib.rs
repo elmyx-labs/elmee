@@ -67,6 +67,11 @@ pub fn choose_startup_model(cwd: &std::path::Path, models: Vec<String>) -> Resul
                     match keymap::resolve(Mode::Picker, key) {
                         Intent::PickerUp => picker.move_by(-1),
                         Intent::PickerDown => picker.move_by(1),
+                        Intent::PickerPageUp => picker.move_clamped(-8),
+                        Intent::PickerPageDown => picker.move_clamped(8),
+                        Intent::PickerHome => picker.index = 0,
+                        Intent::PickerEnd => picker.move_clamped(isize::MAX / 2),
+                        Intent::PickerClearFilter => picker.clear_filter(),
                         Intent::PickerType(character) => picker.narrow(Some(character)),
                         Intent::PickerErase => picker.narrow(None),
                         Intent::PickerCancel => return Ok(None),
@@ -119,7 +124,7 @@ pub async fn run(
     }
     let worker = worker::spawn(driver, runtime_events);
 
-    let _terminal_modes = TerminalModes::enter()?;
+    let mut terminal_modes = TerminalModes::enter()?;
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
@@ -128,7 +133,7 @@ pub async fn run(
     }));
 
     let mut area = LiveArea::default();
-    let result = event_loop(&mut area, &mut app, worker).await;
+    let result = event_loop(&mut area, &mut app, worker, &mut terminal_modes).await;
 
     // Print whatever was still streaming so nothing is lost on exit.
     app.cells.iter_mut().for_each(|cell| {
@@ -153,11 +158,16 @@ struct TerminalModes {
 
 impl TerminalModes {
     fn enter() -> std::io::Result<Self> {
-        enable_raw_mode()?;
         let mut modes = Self { paste: false, keyboard: false };
+        modes.enable()?;
+        Ok(modes)
+    }
+
+    fn enable(&mut self) -> std::io::Result<()> {
+        enable_raw_mode()?;
         let mut out = std::io::stdout();
         execute!(out, EnableBracketedPaste)?;
-        modes.paste = true;
+        self.paste = true;
         execute!(
             out,
             PushKeyboardEnhancementFlags(
@@ -165,21 +175,27 @@ impl TerminalModes {
                     | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
             )
         )?;
-        modes.keyboard = true;
-        Ok(modes)
+        self.keyboard = true;
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        let mut out = std::io::stdout();
+        if self.keyboard {
+            let _ = execute!(out, PopKeyboardEnhancementFlags);
+            self.keyboard = false;
+        }
+        if self.paste {
+            let _ = execute!(out, DisableBracketedPaste);
+            self.paste = false;
+        }
+        let _ = disable_raw_mode();
     }
 }
 
 impl Drop for TerminalModes {
     fn drop(&mut self) {
-        let mut out = std::io::stdout();
-        if self.keyboard {
-            let _ = execute!(out, PopKeyboardEnhancementFlags);
-        }
-        if self.paste {
-            let _ = execute!(out, DisableBracketedPaste);
-        }
-        let _ = disable_raw_mode();
+        self.leave();
     }
 }
 
@@ -236,13 +252,75 @@ fn terminal_size() -> (usize, usize) {
         .map_or((80, 24), |(columns, rows)| (columns.max(1) as usize, rows.max(1) as usize))
 }
 
-async fn event_loop(area: &mut LiveArea, app: &mut App, mut worker: Handle) -> Result<()> {
+/// Coordinates pausing the blocking stdin event reader while an interactive
+/// external editor (`$VISUAL`/`$EDITOR`) owns the terminal.
+struct InputGate {
+    state: std::sync::Mutex<(bool, bool)>,
+    changed: std::sync::Condvar,
+}
+
+impl InputGate {
+    fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            state: std::sync::Mutex::new((false, false)),
+            changed: std::sync::Condvar::new(),
+        })
+    }
+
+    fn pause(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0 = true;
+        self.changed.notify_all();
+        while !guard.1 {
+            guard = self.changed.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn resume(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0 = false;
+        self.changed.notify_all();
+    }
+
+    fn wait_if_paused(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.0 {
+            return;
+        }
+        guard.1 = true;
+        self.changed.notify_all();
+        while guard.0 {
+            guard = self.changed.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        guard.1 = false;
+        self.changed.notify_all();
+    }
+}
+
+async fn event_loop(
+    area: &mut LiveArea,
+    app: &mut App,
+    mut worker: Handle,
+    terminal_modes: &mut TerminalModes,
+) -> Result<()> {
     let mut herdr = herdr::Herdr::new();
     let (term_tx, mut term_rx) = mpsc::unbounded_channel();
+    let input_gate = InputGate::new();
+    let reader_gate = input_gate.clone();
     std::thread::spawn(move || {
-        while let Ok(event) = crossterm::event::read() {
-            if term_tx.send(event).is_err() {
-                break;
+        loop {
+            reader_gate.wait_if_paused();
+            match crossterm::event::poll(Duration::from_millis(40)) {
+                Ok(true) => match crossterm::event::read() {
+                    Ok(event) => {
+                        if term_tx.send(event).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                },
+                Ok(false) => {}
+                Err(_) => break,
             }
         }
     });
@@ -261,6 +339,26 @@ async fn event_loop(area: &mut LiveArea, app: &mut App, mut worker: Handle) -> R
     let (mut width, mut rows) = terminal_size();
 
     loop {
+        if std::mem::take(&mut app.open_external_editor) {
+            let _ = area.frame(&mut out, &[], &[Line::default()], (0, 0), width);
+            let _ = area.finish(&mut out);
+            drop(out);
+            input_gate.pause();
+            terminal_modes.leave();
+            let edited = edit_in_external_editor(app.editor.text());
+            let _ = terminal_modes.enable();
+            while term_rx.try_recv().is_ok() {}
+            input_gate.resume();
+            out = std::io::stdout().lock();
+            (width, rows) = terminal_size();
+            area.reset();
+            match edited {
+                Ok(Some(text)) => app.editor.replace(&text),
+                Ok(None) => {}
+                Err(error) => app.cells.push(app::Cell::Error(error)),
+            }
+            dirty = true;
+        }
         if std::mem::take(&mut app.clear_screen) {
             // An overlay drawn over a screen that no longer exists is the one
             // thing a clear must not leave behind.
@@ -416,6 +514,36 @@ impl Attention {
             let _ = out.flush();
         }
     }
+}
+
+/// Open the current draft in `$VISUAL`, `$EDITOR`, or `vi` using a private temp
+/// file so multi-line prompts can be composed in the user's own editor.
+fn edit_in_external_editor(initial: &str) -> std::result::Result<Option<String>, String> {
+    let editor = std::env::var("VISUAL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| std::env::var("EDITOR").ok().filter(|value| !value.trim().is_empty()))
+        .unwrap_or_else(|| "vi".to_owned());
+    let path = std::env::temp_dir().join(format!("{}.md", elmee_core::unique("elmee-draft")));
+    elmee_plugin_atomic::write(
+        &path,
+        initial.as_bytes(),
+        elmee_plugin_atomic::Options { mode: Some(0o600), ..Default::default() },
+    )
+    .map_err(|error| format!("cannot create draft file: {error}"))?;
+
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", &format!("{editor} \"$1\""), "elmee-editor", &path.to_string_lossy()])
+        .status();
+    let result = match status {
+        Ok(status) if status.success() => std::fs::read_to_string(&path)
+            .map(|text| Some(text.trim_end_matches('\n').to_owned()))
+            .map_err(|error| format!("cannot read edited draft: {error}")),
+        Ok(status) => Err(format!("editor `{editor}` exited with {status}")),
+        Err(error) => Err(format!("cannot launch editor `{editor}`: {error}")),
+    };
+    let _ = std::fs::remove_file(&path);
+    result
 }
 
 /// Pipe text into the platform clipboard tool (pbcopy / xclip / wl-copy).

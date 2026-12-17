@@ -98,6 +98,40 @@ fn at_mentions_complete_against_project_files() {
 }
 
 #[test]
+fn at_mentions_rank_basename_before_path_and_support_fuzzy_and_multitoken_picker() {
+    let mut app =
+        App::new("m".into(), "s".into(), super::super::commands::builtin(), std::env::temp_dir(), false);
+    app.files = vec![
+        "docs/context_guide/overview.md".into(),
+        "plugins/project/src/context.rs".into(),
+        "plugins/tui/src/ui.rs".into(),
+    ];
+    app.editor.insert_str("@CONTEXT");
+    let items = app.menu_items();
+    assert_eq!(items[0].value, "@plugins/project/src/context.rs", "basename prefix beats directory match");
+    assert_eq!(&items[0].value[items[0].matched_start..items[0].matched_end], "context");
+
+    app.editor.replace("@ptui");
+    let fuzzy: Vec<String> = app.menu_items().into_iter().map(|item| item.value).collect();
+    assert!(fuzzy.contains(&"@plugins/tui/src/ui.rs".to_owned()), "{fuzzy:?}");
+
+    let mut picker = Picker::new(
+        "model",
+        vec![
+            ("lmstudio/qwen3.8-27b-mlx".into(), "lmstudio/qwen3.8-27b-mlx  · 128k".into()),
+            ("openrouter/claude-sonnet-4".into(), "openrouter/claude-sonnet-4  · 200k".into()),
+        ],
+        PickerKind::Model,
+        None,
+    );
+    picker.filter = "qwen 27b".into();
+    assert_eq!(picker.shown().len(), 1);
+    assert_eq!(picker.selected().as_deref(), Some("lmstudio/qwen3.8-27b-mlx"));
+    picker.clear_filter();
+    assert_eq!(picker.shown().len(), 2);
+}
+
+#[test]
 fn tool_output_uses_the_same_scrollable_panel_as_reports() {
     let mut app =
         App::new("m".into(), "s".into(), super::super::commands::builtin(), std::env::temp_dir(), false);
@@ -558,7 +592,7 @@ fn a_row_says_which_part_of_it_was_typed() {
         App::new("m".into(), "s".into(), super::super::commands::builtin(), std::env::temp_dir(), false);
     app.editor.replace("/comp");
     let compact = app.menu_items().into_iter().find(|item| item.value.starts_with("/compact")).unwrap();
-    assert_eq!(&compact.value[..compact.matched], "/comp");
+    assert_eq!(&compact.value[compact.matched_start..compact.matched_end], "/comp");
 }
 
 /// Enter runs the line, and the menu does not get a say in it.
