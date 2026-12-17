@@ -22,6 +22,16 @@ filled in, a `` !`command` `` block replaced by its output, and arguments the
 skill has no place for said after it. `argument-hint:` in its metadata block
 tells the menu what to ask for.
 
+## Roles
+
+A role bundles instructions, a skill allowlist and a tool allowlist into one
+Markdown file under `.elmee/roles/NAME.md` or `~/.elmee/roles/NAME.md` (with
+built-in roles `research` and `workspace`). Select one with `--role NAME`; if
+`.elmee/roles/default.md` exists, it applies automatically when no `--role` is
+passed. Optional YAML frontmatter supports `skills:` and `tools:`
+(comma-separated lists) and `prompt: replace` (to replace rather than append to
+the built-in system prompt).
+
 ## MCP
 
 MCP servers are read from machine-owned `~/.elmee/mcp.json` and project

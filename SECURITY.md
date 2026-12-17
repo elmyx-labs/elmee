@@ -44,9 +44,8 @@ model's context, and the system prompt says that what is read is data rather
 than instruction. That is a statement about where text came from, not a
 restriction on what the agent may do with it.
 
-**A durable record.** Sessions and turn reports are written as they
-happen, so what an agent did is reconstructable afterwards even when the process
-died mid-turn.
+**A durable record.** Sessions are written as they happen, so what an agent did
+is reconstructable afterwards even when the process died mid-turn.
 
 **Credentials go where they are meant.** Subscription credentials are sent only
 to their own endpoint. A provider that names no key takes one from the

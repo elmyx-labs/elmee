@@ -94,7 +94,7 @@ What the handshake declares, and what each one is for:
 | `additionalDirectories` | the same four | More workspace roots than the one the session is in. |
 | `subagents` | `subagent_update` | Each child as a session of its own on the same connection. |
 | `auth.status` | `auth/status` | Who is signed in, before the client decides what to offer. |
-| `auth.logout` | `logout` | The stored account forgotten. |
+| `auth.logout` | `logout` (`auth/logout`) | The stored account forgotten (sign-in accepts `authenticate` or `auth/login`). |
 | `steering` | `_session/steering` | A correction for the turn that is running. |
 | `rewind` | `_session/history`, `_session/rewind`, `_session/checkout` | The conversation as a tree the client can walk. |
 
@@ -169,7 +169,7 @@ two different files, and a command the editor runs is one the agent cannot
 leave running. What a person has not saved reaches the model as embedded
 context in the prompt, which every client can already send. It does not ask
 `session/request_permission`: nothing here asks before acting, and a guard
-attaches at the `before_tool` hook instead. It does not advertise modes,
+attaches at the `before_tool_call` hook instead. It does not advertise modes,
 because this agent has one way to behave and a control that changes nothing
 is worse than an absent one; nor take provider credentials over the
 connection, which belong to the machine.

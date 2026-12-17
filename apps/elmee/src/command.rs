@@ -19,7 +19,7 @@ pub async fn dispatch(argv: &[String]) -> Option<Result<i32>> {
         }
         "login" => login(argv.get(1)).await,
         "logout" => logout(argv.get(1)),
-        _ if flag("--list-models") => list_models().await,
+        _ if flag("--list-models") => list_models(argv).await,
         _ => return None,
     })
 }
@@ -62,8 +62,14 @@ fn logout(provider: Option<&String>) -> Result<i32> {
 /// knowing what is configured. One line per model and nothing else on it: this
 /// output is read by programs, and the window each endpoint reported is written
 /// to the machine's catalogue cache rather than onto the line.
-async fn list_models() -> Result<i32> {
-    for model in elmee_host::session::models(&std::env::current_dir()?).await? {
+async fn list_models(argv: &[String]) -> Result<i32> {
+    let cwd = argv
+        .iter()
+        .position(|arg| arg == "--cwd")
+        .and_then(|at| argv.get(at + 1))
+        .map(std::path::PathBuf::from)
+        .unwrap_or(std::env::current_dir()?);
+    for model in elmee_host::session::models(&cwd).await? {
         println!("{model}");
     }
     Ok(0)

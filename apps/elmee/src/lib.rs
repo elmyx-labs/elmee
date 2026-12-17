@@ -434,8 +434,8 @@ async fn launch(assembled: Assembled) -> Result<i32> {
     let base = assembled.config.clone();
     let (driver, events) = compose(assembled).await?;
 
-    // Said once, before the first prompt: discovering mid-task that two tools
-    // do not exist costs a turn and reads to the model like a broken project.
+    // Said once, before the first prompt: discovering mid-task that ripgrep is
+    // missing costs a turn and reads to the model like a broken project.
     if let Some(warning) = elmee_plugin_tools::tools::missing_ripgrep() {
         elmee_core::diagnostic!("elmee: {warning}");
     }

@@ -215,12 +215,10 @@ impl Registry {
 /// Shared with [`crate::MultiProvider`], which re-derives it on every model
 /// switch.
 pub(crate) fn window_for(windows: &BTreeMap<String, usize>, spec: &str) -> Option<usize> {
-    pick_window(windows, learned_windows(), spec)
+    windows.get(spec).copied().or_else(|| learned_window(spec))
 }
 
-/// What this machine declared outranks what an endpoint said, because a
-/// person who wrote a number down meant it. A model neither knows runs on the
-/// default threshold until someone declares its `contextWindow`.
+#[cfg(test)]
 fn pick_window(
     declared: &BTreeMap<String, usize>,
     learned: &BTreeMap<String, usize>,

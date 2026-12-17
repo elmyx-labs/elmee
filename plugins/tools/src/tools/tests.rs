@@ -17,26 +17,34 @@ fn truncates_on_char_boundaries() {
 
 #[test]
 fn edit_uses_the_first_exact_match_after_the_cursor() {
+    let lines = |items: &[&str]| items.iter().map(|line| (*line).to_owned()).collect::<Vec<_>>();
     let content = "same\nsame\n";
-    assert!(edit(content, "same", "first", 0, true).unwrap_err().contains("occurs 2 times"));
-    let (once, cursor) = edit(content, "same", "first", 0, false).unwrap();
-    let (twice, _) = edit(&once, "same", "second", cursor, false).unwrap();
+    assert!(edit(content, "same", &lines(&["first"]), 0, true).unwrap_err().contains("occurs 2 times"));
+    let (once, cursor) = edit(content, "same", &lines(&["first"]), 0, false).unwrap();
+    let (twice, _) = edit(&once, "same", &lines(&["second"]), cursor, false).unwrap();
     assert_eq!(twice, "first\nsecond\n");
 
-    let (deleted, _) = edit("keep\ndelete\nafter\n", "delete", "", 0, true).unwrap();
+    let (deleted, _) = edit("keep\ndelete\nafter\n", "delete", &[], 0, true).unwrap();
     assert_eq!(deleted, "keep\nafter\n");
 
-    let (windows, _) = edit("old\r\nnext\r\n", "old", "new", 0, true).unwrap();
+    let (blank, _) = edit("keep\nold\nafter\n", "old", &lines(&[""]), 0, true).unwrap();
+    assert_eq!(blank, "keep\n\nafter\n");
+
+    let (trailing_blank, _) = edit("keep\nold\nafter\n", "old", &lines(&["new", ""]), 0, true).unwrap();
+    assert_eq!(trailing_blank, "keep\nnew\n\nafter\n");
+
+    let (windows, _) = edit("old\r\nnext\r\n", "old", &lines(&["new"]), 0, true).unwrap();
     assert_eq!(windows, "new\r\nnext\r\n");
 }
 
 #[test]
 fn edit_failures_tell_the_model_what_to_do_next() {
-    let missing = edit("let value = 1;\n", "let  value = 1;", "x", 0, true).unwrap_err();
+    let x = vec!["x".to_owned()];
+    let missing = edit("let value = 1;\n", "let  value = 1;", &x, 0, true).unwrap_err();
     assert!(missing.contains("was not found") && missing.contains("match exactly"));
     assert!(missing.contains("1 | let value = 1;"), "the retry gets current text: {missing}");
-    assert!(edit("plain 'quote'\n", "plain ’quote’", "x", 0, true).is_err());
-    assert!(edit("prefix suffix\n", "prefix", "x", 0, true).is_err(), "patch lines are complete lines");
+    assert!(edit("plain 'quote'\n", "plain ’quote’", &x, 0, true).is_err());
+    assert!(edit("prefix suffix\n", "prefix", &x, 0, true).is_err(), "patch lines are complete lines");
 }
 
 #[test]
@@ -372,12 +380,13 @@ async fn a_hunk_of_only_additions_appends_and_the_envelope_may_be_left_out() {
 
 #[test]
 fn a_hunk_that_does_not_match_is_shown_the_nearest_text_or_the_file_s_end() {
+    let x = vec!["x".to_owned()];
     let file = "# Notes\n\n## Search\n  - price: 10\n- url: a\n\n## Result\n- final\n";
-    let near = edit(file, "- price: 10\n- url: b", "x", 0, true).unwrap_err();
+    let near = edit(file, "- price: 10\n- url: b", &x, 0, true).unwrap_err();
     assert!(near.contains("closest current text:\n     4 |   - price: 10\n     5 | - url: a"), "{near}");
-    let tail = edit(file, "- nowhere", "x", 0, true).unwrap_err();
+    let tail = edit(file, "- nowhere", &x, 0, true).unwrap_err();
     assert!(tail.contains("the file ends:\n     6 | \n     7 | ## Result\n     8 | - final"), "{tail}");
-    assert!(edit("", "- nowhere", "x", 0, true).unwrap_err().contains("the file is empty"));
+    assert!(edit("", "- nowhere", &x, 0, true).unwrap_err().contains("the file is empty"));
 }
 
 /// A command nobody waits on comes back at once and says what the model needs

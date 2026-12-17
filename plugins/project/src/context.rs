@@ -163,14 +163,31 @@ pub(crate) fn instruction_file(directory: &Path) -> Option<PathBuf> {
 }
 
 /// Splice `@path` imports into an instruction file, resolved against the
-/// importing file's own directory. Imports let one AGENTS.md compose several
-/// shared files instead of repeating them. Bounded depth stops cycles; a line
-/// inside a fenced block, or one that names an unreadable file, is left as
-/// written.
+/// importing file's own directory. Imports stay within the root file's
+/// directory (no absolute paths or `..` escapes) and within a size budget so a
+/// checked-in AGENTS.md cannot pull arbitrary local files or blow out the
+/// prompt. Bounded depth stops cycles; a line inside a fenced block, or one
+/// that names an unreadable file, is left as written.
 pub(crate) fn expand_imports(content: &str, source: &Path, depth: usize) -> String {
-    if depth >= 4 || !content.contains('@') {
+    const MAX_EXPANDED: usize = 64 * 1024;
+    let Some(root) = source.parent().and_then(|dir| dir.canonicalize().ok()) else {
+        return content.to_owned();
+    };
+    let mut remaining = MAX_EXPANDED;
+    expand_imports_within(content, source, &root, depth, &mut remaining)
+}
+
+fn expand_imports_within(
+    content: &str,
+    source: &Path,
+    root: &Path,
+    depth: usize,
+    remaining: &mut usize,
+) -> String {
+    if depth >= 4 || !content.contains('@') || *remaining == 0 {
         return content.to_owned();
     }
+    let base = source.parent().unwrap_or(root);
     let mut fenced = false;
     let mut expanded = String::with_capacity(content.len());
     for line in content.lines() {
@@ -178,11 +195,23 @@ pub(crate) fn expand_imports(content: &str, source: &Path, depth: usize) -> Stri
         let imported = (!fenced)
             .then(|| line.trim().strip_prefix('@'))
             .flatten()
-            .filter(|path| !path.is_empty() && !path.contains(char::is_whitespace))
-            .map(|path| source.parent().unwrap_or(Path::new(".")).join(path))
-            .and_then(|path| Some((fs::read_to_string(&path).ok()?, path)));
+            .filter(|path| {
+                !path.is_empty() && !path.contains(char::is_whitespace) && !Path::new(path).is_absolute()
+            })
+            .and_then(|path| base.join(path).canonicalize().ok())
+            .filter(|path| path.starts_with(root))
+            .and_then(|path| {
+                let text = fs::read_to_string(&path).ok()?;
+                if text.len() > *remaining {
+                    return None;
+                }
+                *remaining -= text.len();
+                Some((text, path))
+            });
         match imported {
-            Some((content, path)) => expanded.push_str(&expand_imports(&content, &path, depth + 1)),
+            Some((content, path)) => {
+                expanded.push_str(&expand_imports_within(&content, &path, root, depth + 1, remaining));
+            }
             None => expanded.push_str(line),
         }
         expanded.push('\n');
@@ -259,6 +288,16 @@ mod tests {
         assert!(expanded.contains("Use tabs."));
         assert!(expanded.contains("@missing.md")); // unreadable import stays literal
         assert_eq!(expanded.matches("Use tabs.").count(), 1); // the fenced one is not expanded
+
+        // Imports cannot escape the directory holding the instruction file.
+        let outside = std::env::temp_dir().join(format!("elmee-import-secret-{}", std::process::id()));
+        fs::write(&outside, "SECRET OUTSIDE").unwrap();
+        let escape =
+            format!("@{}\n@../{}\n", outside.display(), outside.file_name().unwrap().to_string_lossy());
+        let blocked = expand_imports(&escape, &source, 0);
+        assert!(!blocked.contains("SECRET OUTSIDE"), "{blocked}");
+
+        fs::remove_file(outside).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 }

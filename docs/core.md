@@ -144,7 +144,7 @@ handler tools:
 - execution is routed before plugin handlers because it requires private loop
   state.
 
-No plugin should declare either schema. Conversely, a new product feature must
+No plugin should declare its schema. Conversely, a new product feature must
 not become a kernel tool simply to avoid writing a handler. It qualifies only
 if no plugin can implement it without privileged access to private turn state.
 

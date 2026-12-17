@@ -20,10 +20,13 @@ pub(super) struct Session {
     pub(super) model: String,
     pub(super) models: Vec<String>,
     pub(super) reasoning_effort: String,
+    /// Set while a prompt or rewind holds `driver`. Separate from `cancel`
+    /// because cancelling consumes the sender before the cancelled task drops
+    /// its borrow of `driver`.
+    pub(super) busy: bool,
     /// Set while a prompt is in flight, so `session/cancel` has something to
-    /// stop and a second prompt has something to be refused against. Cancelling
-    /// is a message rather than an abort, because an aborted task answers
-    /// nothing and every request must be answered exactly once.
+    /// stop. Cancelling is a message rather than an abort, because an aborted
+    /// task answers nothing and every request must be answered exactly once.
     pub(super) cancel: Option<tokio::sync::oneshot::Sender<()>>,
     /// Whether the running turn is one nobody asked for — a subagent's report
     /// arriving on its own. A person typing outranks it.
@@ -290,6 +293,7 @@ pub(super) async fn open(
             model,
             models,
             reasoning_effort,
+            busy: false,
             cancel: None,
             unprompted: false,
             queued: None,

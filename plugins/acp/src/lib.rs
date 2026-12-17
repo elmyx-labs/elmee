@@ -390,7 +390,7 @@ async fn dispatch(
         }
         _ if !server.initialized => answer(server, error(INVALID_REQUEST, "initialize first")),
         "session/new" => {
-            let Some(cwd) = field("cwd").map(resolved) else {
+            let Some(cwd) = field("cwd").filter(|path| Path::new(path).is_absolute()).map(resolved) else {
                 return answer(server, error(INVALID_PARAMS, "session/new needs an absolute cwd"));
             };
             let asked = additional_dirs(&params).and_then(|dirs| Ok((dirs, system_prompt(&params)?)));
@@ -418,11 +418,12 @@ async fn dispatch(
         // `load` hands the conversation back as updates first; `resume` only
         // reopens it, for a client that kept its own copy.
         "session/load" | "session/resume" => {
-            let (cwd, file) = (field("cwd").map(resolved), field("sessionId").map(PathBuf::from));
+            let cwd = field("cwd").filter(|path| Path::new(path).is_absolute()).map(resolved);
+            let file = field("sessionId").map(PathBuf::from);
             let (Some(cwd), Some(file)) = (cwd, file) else {
                 return answer(
                     server,
-                    error(INVALID_PARAMS, &format!("{method} needs a cwd and a sessionId")),
+                    error(INVALID_PARAMS, &format!("{method} needs an absolute cwd and a sessionId")),
                 );
             };
             let existing = server.sessions.borrow().get(&file.to_string_lossy().to_string()).map(|open| {
@@ -483,8 +484,15 @@ async fn dispatch(
             let Ok(driver) = parent.driver.try_borrow() else {
                 return answer(server, error(INVALID_REQUEST, "cannot fork a running session"));
             };
+            let cwd = match field("cwd") {
+                Some(path) if Path::new(path).is_absolute() => resolved(path),
+                Some(_) => {
+                    return answer(server, error(INVALID_PARAMS, "session/fork needs an absolute cwd"));
+                }
+                None => parent.cwd.clone(),
+            };
             let request = Requested {
-                cwd: field("cwd").map(resolved).unwrap_or_else(|| parent.cwd.clone()),
+                cwd,
                 session: None,
                 mcp: if params.get("mcpServers").is_none() {
                     parent.mcp.clone()
@@ -573,7 +581,7 @@ async fn dispatch(
             if text.is_empty() {
                 return answer(server, error(INVALID_PARAMS, "steering is empty"));
             }
-            if open.cancel.is_some() {
+            if open.busy {
                 open.steerer.steer(&text);
                 answer(server, json!({ "outcome": "injected" }));
             } else if idle.is_some() {

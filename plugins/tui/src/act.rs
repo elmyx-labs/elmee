@@ -232,7 +232,18 @@ fn submit(app: &mut App, worker: &Handle) {
                 });
             });
         }
-        Action::Copy(text) => copy_to_clipboard(app, &text),
+        Action::Copy(text) => {
+            let report = worker.report.clone();
+            tokio::task::spawn_local(async move {
+                let result = tokio::task::spawn_blocking(move || copy_to_clipboard(&text))
+                    .await
+                    .unwrap_or_else(|error| Err(format!("clipboard task failed: {error}")));
+                let _ = report.send(match result {
+                    Ok(message) => super::worker::Out::Info(message),
+                    Err(error) => super::worker::Out::Error(error),
+                });
+            });
+        }
         Action::New => new_session(app, worker),
         Action::ResumeList => resume_list(app),
         Action::Export(path) => export(app, &path),
@@ -287,9 +298,13 @@ fn resume_list(app: &mut App) {
 }
 
 fn export(app: &mut App, path: &str) {
-    let written = std::fs::write(path, app.transcript_markdown());
+    let target = {
+        let given = std::path::Path::new(path);
+        if given.is_absolute() { given.to_path_buf() } else { app.cwd.join(given) }
+    };
+    let written = std::fs::write(&target, app.transcript_markdown());
     app.cells.push(match written {
-        Ok(()) => app::Cell::Info(format!("transcript written to {path}")),
+        Ok(()) => app::Cell::Info(format!("transcript written to {}", target.display())),
         Err(error) => app::Cell::Error(format!("export failed: {error}")),
     });
 }

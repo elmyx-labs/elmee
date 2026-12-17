@@ -21,8 +21,20 @@ pub(super) async fn elicit(
     let mut required = Vec::new();
     for (index, question) in questions.iter().enumerate() {
         let field = format!("q{index}");
-        properties.insert(
-            field.clone(),
+        let schema = if question.multi_select {
+            json!({
+                "type": "array",
+                "title": question.header,
+                "description": question.question,
+                "items": {
+                    "anyOf": question.options.iter().map(|option| json!({
+                        "const": option.label,
+                        "title": option.label,
+                        "description": option.description,
+                    })).collect::<Vec<_>>(),
+                },
+            })
+        } else {
             json!({
                 "type": "string",
                 "title": question.header,
@@ -33,8 +45,9 @@ pub(super) async fn elicit(
                     .iter()
                     .map(|option| &option.description)
                     .collect::<Vec<_>>(),
-            }),
-        );
+            })
+        };
+        properties.insert(field.clone(), schema);
         required.push(field);
     }
     let message = questions.iter().map(|question| question.question.as_str()).collect::<Vec<_>>().join("\n");
@@ -66,8 +79,14 @@ pub(super) async fn elicit(
     // else as a cancellation — so a partial form is not half-answered.
     let content = answered.get("content").cloned().unwrap_or(Value::Null);
     let answers: Vec<Vec<String>> = (0..questions.len())
-        .filter_map(|index| {
-            content.get(format!("q{index}")).and_then(Value::as_str).map(|answer| vec![answer.to_owned()])
+        .filter_map(|index| match content.get(format!("q{index}"))? {
+            Value::String(answer) => Some(vec![answer.to_owned()]),
+            Value::Array(items) => {
+                let chosen: Option<Vec<String>> =
+                    items.iter().map(|item| item.as_str().map(str::to_owned)).collect();
+                chosen.filter(|list| !list.is_empty())
+            }
+            _ => None,
         })
         .collect();
     match answers.len() == questions.len() {

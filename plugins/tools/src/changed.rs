@@ -37,9 +37,17 @@ impl Middleware for ChangedFiles {
     }
 }
 
-/// Every file a patch in `messages` names, with what an earlier summary
-/// already listed.
+/// Every file a successful patch in `messages` names, with what an earlier
+/// summary already listed.
 fn changed(messages: &[Message]) -> BTreeSet<String> {
+    let failed: std::collections::HashSet<&str> = messages
+        .iter()
+        .filter(|message| {
+            matches!(message.role, Role::Tool)
+                && message.content.as_deref().is_some_and(|text| text.starts_with("Error:"))
+        })
+        .filter_map(|message| message.tool_call_id.as_deref())
+        .collect();
     let mut files = BTreeSet::new();
     for message in messages {
         if matches!(message.role, Role::System)
@@ -47,7 +55,11 @@ fn changed(messages: &[Message]) -> BTreeSet<String> {
         {
             files.extend(kept.lines().skip(1).map_while(|line| line.strip_prefix("- ")).map(str::to_owned));
         }
-        for call in message.tool_calls.iter().filter(|call| call.function.name == "apply_patch") {
+        for call in message
+            .tool_calls
+            .iter()
+            .filter(|call| call.function.name == "apply_patch" && !failed.contains(call.id.as_str()))
+        {
             let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&call.function.arguments) else {
                 continue;
             };

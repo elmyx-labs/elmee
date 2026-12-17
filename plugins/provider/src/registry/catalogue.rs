@@ -19,12 +19,18 @@ fn read_catalogue() -> Catalogue {
         .unwrap_or_default()
 }
 
-/// What endpoints have said about their own models' windows, read once.
-pub(super) fn learned_windows() -> &'static BTreeMap<String, usize> {
-    static TABLE: std::sync::OnceLock<BTreeMap<String, usize>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        read_catalogue().into_iter().filter_map(|(spec, window)| Some((spec, window?))).collect()
-    })
+/// What endpoints have said about their own models' windows, kept live in
+/// memory as this process discovers new catalogues.
+static LEARNED: std::sync::Mutex<Option<BTreeMap<String, usize>>> = std::sync::Mutex::new(None);
+
+pub(super) fn learned_window(spec: &str) -> Option<usize> {
+    let mut table = LEARNED.lock().unwrap();
+    table
+        .get_or_insert_with(|| {
+            read_catalogue().into_iter().filter_map(|(spec, window)| Some((spec, window?))).collect()
+        })
+        .get(spec)
+        .copied()
 }
 
 /// When the endpoints were last asked what they serve, in this process.
@@ -110,6 +116,8 @@ fn update_catalogue(answered: &[crate::Model], keep: impl Fn(&str) -> bool) {
         (model.id.clone(), model.context_window.or(before))
     }));
     if seen != before {
+        *LEARNED.lock().unwrap() =
+            Some(seen.iter().filter_map(|(spec, window)| Some((spec.clone(), (*window)?))).collect());
         // A cache: losing it costs one slower list, so it is not synced.
         let _ = elmee_plugin_atomic::write(
             &path,

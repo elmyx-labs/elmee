@@ -10,7 +10,7 @@
 pub(super) fn edit(
     content: &str,
     old: &str,
-    new: &str,
+    new: &[String],
     from: usize,
     require_unique: bool,
 ) -> Result<(String, usize), String> {
@@ -48,11 +48,8 @@ pub(super) fn edit(
     let end = matched.last().expect("expected is non-empty").end;
     let ending = &content[matched[0].body_end..matched[0].end];
     let ending = if ending.is_empty() { "\n" } else { ending };
-    let mut replacement = new.replace('\n', ending);
-    if !replacement.is_empty()
-        && matched.last().is_some_and(|line| line.end > line.body_end)
-        && !replacement.ends_with(ending)
-    {
+    let mut replacement = new.join(ending);
+    if !new.is_empty() && matched.last().is_some_and(|line| line.end > line.body_end) {
         replacement.push_str(ending);
     }
 

@@ -23,7 +23,7 @@ impl Dialog {
 
     pub fn with_origin(request: InteractionRequest, origin: Option<String>) -> Self {
         let InteractionRequest::Questions { questions, .. } = &request;
-        let count = questions[0].options.len() + 1;
+        let count = questions.first().map_or(1, |question| question.options.len() + 1);
         Self {
             request,
             origin,

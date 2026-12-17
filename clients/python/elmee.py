@@ -44,7 +44,11 @@ class Elmee:
             [binary, "--acp", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         )
         self.ids = itertools.count(1)
-        self.info = self.call("initialize", {"protocolVersion": 1, "clientCapabilities": capabilities or {}})
+        try:
+            self.info = self.call("initialize", {"protocolVersion": 1, "clientCapabilities": capabilities or {}})
+        except BaseException:
+            self.close()
+            raise
 
     def __enter__(self):
         return self
@@ -53,8 +57,14 @@ class Elmee:
         self.close()
 
     def close(self):
-        self.process.stdin.close()
-        self.process.wait()
+        for pipe in (self.process.stdin, self.process.stdout):
+            if pipe and not pipe.closed:
+                pipe.close()
+        try:
+            self.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.process.terminate()
+            self.process.wait()
 
     def session(self, cwd, **options):
         """Open a session in `cwd`. Options are the protocol's own:
@@ -94,7 +104,11 @@ class Elmee:
 
     def _answer(self, message):
         method, params = message["method"], message.get("params") or {}
-        result = self._tool(params) if method == "mcp/message" else self.on_request(method, params)
+        try:
+            result = self._tool(params) if method == "mcp/message" else self.on_request(method, params)
+        except Exception as error:
+            self._send({"id": message["id"], "error": {"code": -32603, "message": str(error)}})
+            return
         if result is None:
             self._send({"id": message["id"], "error": {"code": -32601, "message": method}})
         else:

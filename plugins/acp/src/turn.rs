@@ -33,6 +33,10 @@ pub(super) fn prompt(server: &mut Connection, id: Option<Value>, params: &Value)
         Taken::Interrupting => {
             let mut pool = server.sessions.borrow_mut();
             if let Some(open) = pool.get_mut(&session) {
+                if open.queued.is_some() {
+                    drop(pool);
+                    return refuse(INVALID_REQUEST, "this session is already prompting".into());
+                }
                 let cwd = open.cwd.clone();
                 open.queued = Some((id, prompt_text(params, &cwd)));
                 if let Some(cancel) = open.cancel.take() {
@@ -57,17 +61,18 @@ pub(super) enum Taken {
     Gone,
 }
 
-/// Claim a session for one turn. The claim *is* the cancel channel: holding it
-/// is what makes a second prompt a refusal rather than two turns sharing an
-/// agent.
+/// Claim a session for one turn. `busy` stays true until the running task
+/// drops its borrow of `driver` and calls `release`, so cancelling cannot open
+/// a window where a second prompt borrows the same driver twice.
 pub(super) fn take(sessions: &Sessions, session: &str, asked_for: bool) -> Taken {
     let mut pool = sessions.borrow_mut();
     let Some(open) = pool.get_mut(session) else { return Taken::Gone };
-    match claim(open.cancel.is_some(), open.unprompted, asked_for) {
+    match claim(open.busy, open.unprompted, asked_for) {
         Claim::Busy => Taken::Busy,
         Claim::Interrupting => Taken::Interrupting,
         Claim::Free => {
             let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+            open.busy = true;
             open.cancel = Some(cancel_tx);
             open.unprompted = !asked_for;
             Taken::Ready(open.driver.clone(), cancel_rx)
@@ -79,6 +84,7 @@ pub(super) fn take(sessions: &Sessions, session: &str, asked_for: bool) -> Taken
 pub(super) fn release(sessions: &Sessions, session: &str) -> Option<(Option<Value>, String)> {
     let mut pool = sessions.borrow_mut();
     let open = pool.get_mut(session)?;
+    open.busy = false;
     open.cancel = None;
     open.unprompted = false;
     open.queued.take()
@@ -140,6 +146,11 @@ pub(super) fn turn(
     let updates = client.out.clone();
     let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
     let recorded = requests.clone();
+    // If the window was unknown at turn start (e.g. a local server loading the
+    // model on demand), remember the last ModelEnd so usage_update can still be
+    // emitted once the turn learns the window.
+    let last_model_end = std::sync::Arc::new(std::sync::Mutex::new(None::<elmee_core::AgentEvent>));
+    let seen_model_end = last_model_end.clone();
     // The summary being written, by the id the client was given for it.
     let compacting = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
     let (summarizing, shown) = (compacting.clone(), client.shows.get().compaction);
@@ -151,6 +162,9 @@ pub(super) fn turn(
                         .lock()
                         .unwrap()
                         .push(json!({ "ok": ok, "durationMs": duration_ms, "metrics": metrics }));
+                    if window.is_none() {
+                        *seen_model_end.lock().unwrap() = Some(event.clone());
+                    }
                     update::of(&cwd, window, &event)
                 }
                 elmee_core::AgentEvent::Compacting { text } if shown => {
@@ -190,6 +204,16 @@ pub(super) fn turn(
                 _ = cancel => Ok(Some("cancelled")),
             }
         };
+        // A local server may have loaded the model during this turn and
+        // revealed its context window after the last ModelEnd was translated.
+        if window.is_none()
+            && let Some(learned) = driver.borrow().agent.context_window()
+            && let Some(event) = last_model_end.lock().unwrap().take()
+            && let Some(usage) =
+                update::of(driver.borrow().runtime.working_directory(), Some(learned), &event)
+        {
+            client.update(&session, usage);
+        }
         // The guard ending a turn is the protocol's "too many requests", and
         // a client shows it differently from an answer.
         let stopped = stopped.map(|reason| {

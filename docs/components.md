@@ -36,7 +36,8 @@ one-shot runs, one agent per session. CI lints that configuration too.
 and rendering through system tools (Poppler), with optional Python and OCR
 utilities. It is discovered through the ordinary project skill mechanism,
 not linked into the agent or served over a dedicated MCP protocol. Install
-it in a user skill directory to use it outside this checkout; see the README.
+it in a user skill directory to use it outside this checkout; see the
+[user guide](usage.md#pdf-documents).
 
 ## Model and knowledge adapters
 
@@ -49,10 +50,15 @@ Translates neutral core messages and streaming turns for:
 - OpenAI-compatible Chat Completions;
 - OpenAI Responses, including Codex subscription authentication.
 
-It also owns model registry files, aliases, endpoint declarations, context
-window metadata, credentials, refresh serialization, retry boundaries and
-protocol terminal-event validation. Endpoint catalogues are asked concurrently,
-each bounded to three seconds, so a silent endpoint costs only its own entries.
+It also owns model registry files, built-in provider presets (`ollama`,
+`lmstudio`, `codex`) with partial override or `null` removal, aliases, endpoint
+declarations, context window metadata, credentials, refresh serialization,
+retry boundaries (including retrying broken streams when only reasoning has been
+emitted) and protocol terminal-event validation. Endpoint catalogues are asked
+concurrently, each bounded to three seconds, so a silent endpoint costs only its
+own entries; `"listing": "lmstudio"` reads LM Studio's loaded context length
+from `/api/v1/models` with `/models` fallback on 404 and tracks window changes
+after each turn.
 
 This is a separate crate because HTTP/auth dependencies and vendor protocols
 must evolve without entering core.
@@ -64,7 +70,7 @@ receive them through `ModelEnd` rather than inspecting vendor responses.
 
 ### `plugins/project`
 
-**Roles:** handler and middleware, plus discovery mechanisms.
+**Roles:** middleware, plus discovery mechanisms.
 
 Owns what a repository teaches an agent:
 
@@ -85,12 +91,13 @@ keeping.
 
 ### `plugins/tools`
 
-**Roles:** handler and workspace service.
+**Roles:** handler, middleware and workspace service.
 
 `ToolSet` exposes the stock local coding namespace: `view_image` for
 PNG/JPEG/GIF/WebP content (up to 5 MiB, loaded by signature), one
 grammar-constrained `apply_patch` for every change to a file, and `exec` over
-durable background runs. Reading, listing and searching are commands rather
+durable background runs, together with `ChangedFiles` compaction middleware so
+the list of patched files survives summaries verbatim. Reading, listing and searching are commands rather
 than typed tools, because a schema over `cat` or `rg` is strictly less than the
 program the model already knows. `apply_patch` takes an optional `check`, a
 command run once the patch has applied and answered in the same result, so an
@@ -127,7 +134,7 @@ Crash-safe whole-file replacement: an unguessable `create_new` temporary, an
 fsync of both the file and its parent directory — skipped for a record that
 is only true while its writer lives — and an optional mode. It knows
 a path and bytes and nothing else, so no persistence format and no filesystem
-layout policy enters the primitive — which is what lets seven crates share
+layout policy enters the primitive — which is what lets six crates share
 it without any of them learning about a neighbour.
 
 It exists because the same replacement was written fourteen times, only three of

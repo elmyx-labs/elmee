@@ -364,10 +364,13 @@ pub(super) fn apply_machine_file(
             }
         };
         validate_subscription_endpoint(subscription, &base_url, &name)?;
-        let api_key = provider
-            .api_key
-            .or_else(|| provider.api_key_env.and_then(|variable| std::env::var(variable).ok()))
-            .or_else(|| ambient_key(api, &base_url));
+        // An explicit `apiKeyEnv` opts out of ambient fallback so an unset
+        // custom variable never silently sends `OPENAI_API_KEY` to another host.
+        let api_key = match (provider.api_key, provider.api_key_env) {
+            (Some(key), _) => Some(key),
+            (None, Some(variable)) => std::env::var(variable).ok(),
+            (None, None) => ambient_key(api, &base_url),
+        };
         let declared = match provider.models {
             Some(models) => models
                 .into_iter()

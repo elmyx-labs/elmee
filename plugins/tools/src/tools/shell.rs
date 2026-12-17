@@ -37,9 +37,10 @@ pub(super) async fn exec(cwd: &Path, args: &ExecArgs, ids: &mut Vec<String>) -> 
     let waited = tokio::time::timeout(yield_for, started.wait()).await;
     waiting.armed = false;
     match waited {
-        Ok(result) => {
-            result?;
-            Ok(runs::take_output(cwd, &id, limit))
+        Ok(Ok(_)) => Ok(runs::take_output(cwd, &id, limit)),
+        Ok(Err(error)) => {
+            runs::abandon(cwd, &id);
+            Err(error)
         }
         Err(_) => Ok(format!(
             "{}\n[run {id} is still going after {}ms and was not stopped; {carry_on}]",

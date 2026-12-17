@@ -61,17 +61,18 @@ From source, with Rust 1.89 or newer:
 cargo install --git https://github.com/bes-dev/elmee --locked elmee
 ```
 
-A tagged release is built as checksummed archives for Linux (x86_64 and
+Tagged releases are published as checksummed archives for Linux (x86_64 and
 aarch64, each as a glibc build and as a statically linked musl build — the one
 to put in a container or ship inside another product) and macOS (Intel and
-Apple Silicon), with an SPDX SBOM. Until one is tagged, build from source.
+Apple Silicon), with an SPDX SBOM.
 
 elmee runs on Unix. File locks and process groups are what it is built on, and
 Windows is not supported.
 
 ## Use it
 
-Pick a model — a local or OpenAI-compatible endpoint, or a ChatGPT subscription:
+Pick a model — a local or OpenAI-compatible endpoint, or a ChatGPT subscription — or
+just run `elmee` with LM Studio running and pick from what it has loaded:
 
 ```sh
 elmee -m ollama/qwen3-coder:latest
@@ -165,8 +166,8 @@ it, with not one line of agent loop of its own.
 
 ## What is in the box
 
-- **Tools**: read, a patch that can carry the command that checks it, shell
-  with background runs, and image viewing. The web is a browser's job,
+- **Tools**: a patch that can carry the command that checks it, shell with
+  background runs, and image viewing. The web is a browser's job,
   reached through its [skill](docs/usage.md#web-pages).
 - **[MCP](docs/customization.md#mcp)** over stdio and Streamable HTTP — and,
   embedded, over the connection the client already has.
@@ -181,9 +182,9 @@ it, with not one line of agent loop of its own.
 - **[Subagents](docs/usage.md#goals-background-agents-and-project-peers)**
   that are separate processes speaking the same protocol — another elmee, or
   any other ACP agent — and a local mesh for independent agents in one project.
-- **[Goals](docs/usage.md#goals-background-agents-and-project-peers)** as a
-  loop around the agent that stops when the project's own check passes, not
-  when the agent says it is done.
+- **[Goals](docs/usage.md#goals-background-agents-and-project-peers)** via
+  `examples/goal`, a loop around the agent that stops when the project's own
+  check passes, not when the agent says it is done.
 
 ## What bounds the agent
 

@@ -80,6 +80,9 @@ pub async fn fresh_models(cwd: &Path) -> Option<Result<Vec<String>>> {
 /// moment ago.
 pub async fn models(cwd: &Path) -> Result<Vec<String>> {
     let registry = elmee_plugin_provider::registry::load(cwd)?;
+    if registry.entries.is_empty() {
+        return Ok(Vec::new());
+    }
     let provider = elmee_plugin_provider::MultiProvider::new(registry.entries, 0, String::new());
     Ok(elmee_core::provider::Provider::list_models(&provider)
         .await?

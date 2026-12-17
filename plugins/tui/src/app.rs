@@ -52,6 +52,7 @@ pub enum Cell {
         flushed: usize,
     },
     Tool {
+        id: String,
         name: String,
         arguments: String,
         output: Option<String>,
@@ -554,16 +555,25 @@ impl App {
                     _ => self.cells.push(Cell::Assistant { text, done: false, flushed: 0 }),
                 }
             }
-            AgentEvent::ToolStart { name, arguments, .. } => {
+            AgentEvent::ToolStart { id, name, arguments } => {
                 self.finish_reasoning();
                 self.finish_streams();
-                self.cells.push(Cell::Tool { name, arguments, output: None, ok: true });
+                self.cells.push(Cell::Tool { id, name, arguments, output: None, ok: true });
             }
-            AgentEvent::ToolEnd { output, .. } => {
+            AgentEvent::ToolEnd { id, ok: succeeded, output, .. } => {
+                let index = self
+                    .cells
+                    .iter()
+                    .rposition(|cell| {
+                        matches!(cell, Cell::Tool { id: open_id, output: None, .. } if !id.is_empty() && *open_id == id)
+                    })
+                    .or_else(|| {
+                        self.cells.iter().rposition(|cell| matches!(cell, Cell::Tool { output: None, .. }))
+                    });
                 if let Some(Cell::Tool { output: slot @ None, ok, .. }) =
-                    self.cells.iter_mut().rev().find(|cell| matches!(cell, Cell::Tool { output: None, .. }))
+                    index.and_then(|at| self.cells.get_mut(at))
                 {
-                    *ok = !output.starts_with("Error:");
+                    *ok = succeeded;
                     *slot = Some(output);
                 }
             }
@@ -619,7 +629,7 @@ impl App {
     /// Open the newest nonempty tool result in the same pager as reports.
     pub fn open_tool_output(&mut self) {
         self.panel = self.cells.iter().rev().find_map(|cell| {
-            let Cell::Tool { name, arguments, output: Some(output), ok } = cell else { return None };
+            let Cell::Tool { name, arguments, output: Some(output), ok, .. } = cell else { return None };
             let body = super::cells::tool_body(name, arguments, output, *ok);
             if body.trim().is_empty() {
                 return None;
@@ -917,6 +927,7 @@ pub fn transcript(messages: &[Message]) -> Vec<Cell> {
             Role::Assistant => {
                 cells.extend(text.map(|text| Cell::Assistant { text, done: true, flushed: 0 }));
                 cells.extend(message.tool_calls.iter().map(|call| Cell::Tool {
+                    id: call.id.clone(),
                     name: call.function.name.clone(),
                     arguments: call.function.arguments.clone(),
                     output: None,
@@ -924,9 +935,17 @@ pub fn transcript(messages: &[Message]) -> Vec<Cell> {
                 }));
             }
             Role::Tool => {
-                // Results arrive in the order their calls were made.
+                let index = message
+                    .tool_call_id
+                    .as_deref()
+                    .and_then(|id| {
+                        cells
+                            .iter()
+                            .position(|cell| matches!(cell, Cell::Tool { id: open_id, output: None, .. } if open_id == id))
+                    })
+                    .or_else(|| cells.iter().position(|cell| matches!(cell, Cell::Tool { output: None, .. })));
                 if let Some(Cell::Tool { output: slot @ None, ok, .. }) =
-                    cells.iter_mut().find(|cell| matches!(cell, Cell::Tool { output: None, .. }))
+                    index.and_then(|at| cells.get_mut(at))
                 {
                     let output = text.unwrap_or_default();
                     *ok = !output.starts_with("Error:");

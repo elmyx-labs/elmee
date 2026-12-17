@@ -124,7 +124,7 @@ pub(super) fn cell_lines(cell: &Cell, spinner: usize, cwd: &Path, width: usize) 
             }
             rendered
         }
-        Cell::Tool { name, arguments, output, ok } => {
+        Cell::Tool { name, arguments, output, ok, .. } => {
             tool_lines(name, arguments, output.as_deref(), *ok, spinner, cwd, width)
         }
         // `$` rather than a tool's tick: nobody asked the model for this and
@@ -282,7 +282,7 @@ fn subject(name: &str, arguments: &str, output: Option<&str>, cwd: &Path) -> Spa
     let value: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
     let text = |key: &str| value.get(key).and_then(|field| field.as_str());
     match name {
-        "view_image" | "upload" => text("path").map(|path| linked(path, cwd, muted)),
+        "view_image" => text("path").map(|path| linked(path, cwd, muted)),
         "apply_patch" => text("patch").map(|patch| patched(patch, cwd, muted)),
         "ask_user" => Some(Span::styled(answered(&value, output), muted)),
         _ => None,
@@ -455,11 +455,16 @@ fn reply_continued(lines: Vec<Line>) -> Vec<Line> {
 /// Rendering a reply in pieces means each piece has to be told what the pieces
 /// before it left open, or a code block loses its highlighting at every seam.
 fn fence_state(prefix: &str) -> Option<String> {
-    if prefix.matches("```").count().is_multiple_of(2) {
-        return None;
+    let mut fence = None;
+    for line in prefix.lines() {
+        if let Some(tag) = line.trim_start().strip_prefix("```") {
+            fence = match fence {
+                Some(_) => None,
+                None => Some(super::markdown::fence_tag(tag)),
+            };
+        }
     }
-    let opener = prefix.rfind("```").map(|at| &prefix[at + 3..]).unwrap_or_default();
-    Some(super::markdown::fence_tag(opener.lines().next().unwrap_or_default()))
+    fence
 }
 
 /// The part of a reply that is finished enough to become history, and how far
@@ -573,6 +578,7 @@ mod tests {
 
     fn row(name: &str, arguments: serde_json::Value, output: Option<&str>, ok: bool) -> Vec<String> {
         let cell = Cell::Tool {
+            id: "1".into(),
             name: name.into(),
             arguments: arguments.to_string(),
             output: output.map(str::to_owned),
@@ -631,7 +637,13 @@ mod tests {
     /// A run of calls reads as one block; a change of voice gets air.
     #[test]
     fn only_a_change_of_voice_is_set_apart() {
-        let tool = || Cell::Tool { name: "read".into(), arguments: "{}".into(), output: None, ok: true };
+        let tool = || Cell::Tool {
+            id: "1".into(),
+            name: "exec".into(),
+            arguments: "{}".into(),
+            output: None,
+            ok: true,
+        };
         let said = Cell::Assistant { text: "hi".into(), done: true, flushed: 0 };
         assert!(!gap(Some(&tool()), &tool()));
         assert!(gap(Some(&said), &tool()));

@@ -434,6 +434,7 @@ fn retryable(error: &Error) -> bool {
         Error::Http(error) => ["connect", "timed out", "request or response body", "decod"]
             .iter()
             .any(|needle| error.contains(needle)),
+        Error::Provider(message) => message.contains("ended before its terminal event"),
         Error::Refused { status, .. } => matches!(status, 500 | 502 | 503 | 504),
         Error::Exhausted { .. } => true,
         _ => false,

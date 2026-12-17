@@ -57,10 +57,21 @@ export class Elmee {
     this.process = spawn(options.binary ?? "elmee", ["--acp", ...(options.args ?? [])], {
       stdio: ["pipe", "pipe", "inherit"],
     }) as unknown as ChildProcessWithoutNullStreams;
-    createInterface({ input: this.process.stdout }).on("line", (line) => this.receive(JSON.parse(line)));
-    this.process.on("exit", () => {
-      for (const { reject } of this.waiting.values()) reject(new ElmeeError({ message: "the agent exited" }));
+    createInterface({ input: this.process.stdout }).on("line", (line) => {
+      let message: any;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        return;
+      }
+      this.receive(message).catch(() => {});
     });
+    const failPending = (error: Error) => {
+      for (const { reject } of this.waiting.values()) reject(error);
+      this.waiting.clear();
+    };
+    this.process.on("error", failPending);
+    this.process.on("exit", () => failPending(new ElmeeError({ message: "the agent exited" })));
   }
 
   static async start(options: Options = {}): Promise<Elmee> {
@@ -73,7 +84,9 @@ export class Elmee {
   /** Open a session. Options are the protocol's own: `systemPrompt`, `additionalDirectories`, `mcpServers`. */
   async session(cwd: string, options: { mcpServers?: object[]; [option: string]: unknown } = {}): Promise<Session> {
     const servers = [...(options.mcpServers ?? [])];
-    if (this.options.tools) servers.push({ type: "acp", name: "host", serverId: "host" });
+    if (this.options.tools && Object.keys(this.options.tools).length > 0) {
+      servers.push({ type: "acp", name: "host", serverId: "host" });
+    }
     const opened = await this.call("session/new", { cwd, ...options, mcpServers: servers });
     return new Session(this, opened.sessionId);
   }
@@ -95,9 +108,13 @@ export class Elmee {
       (this.listeners.get(update.sessionId) ?? this.options.onUpdate)?.(update);
     } else if (message.method && message.id !== undefined) {
       const params = message.params ?? {};
-      const result =
-        message.method === "mcp/message" ? await this.tool(params) : await this.options.onRequest?.(message.method, params);
-      this.send(result == null ? { id: message.id, error: { code: -32601, message: message.method } } : { id: message.id, result });
+      try {
+        const result =
+          message.method === "mcp/message" ? await this.tool(params) : await this.options.onRequest?.(message.method, params);
+        this.send(result == null ? { id: message.id, error: { code: -32601, message: message.method } } : { id: message.id, result });
+      } catch (error) {
+        this.send({ id: message.id, error: { code: -32603, message: String(error) } });
+      }
     } else if (this.waiting.has(message.id)) {
       const { resolve, reject } = this.waiting.get(message.id)!;
       this.waiting.delete(message.id);

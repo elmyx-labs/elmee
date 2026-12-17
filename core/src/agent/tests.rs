@@ -276,7 +276,8 @@ async fn every_step_ends_by_saying_how_full_the_context_is() {
         &cwd,
     );
     agent.compact_chars = 40_000;
-    agent.run("write both".into(), &mut |_| {}).await.unwrap();
+    let mut events = Vec::new();
+    agent.run("write both".into(), &mut |event| events.push(event)).await.unwrap();
     let results: Vec<&str> = agent
         .session
         .messages()
@@ -287,6 +288,18 @@ async fn every_step_ends_by_saying_how_full_the_context_is() {
     assert_eq!(results.len(), 2);
     assert!(!results[0].contains("[context:"), "{results:?}");
     assert!(results[1].contains("of 10000 tokens before older work is summarized]"), "{results:?}");
+    let tool_ends: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolEnd { output, .. } => Some(output.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_ends.len(), 2);
+    assert!(
+        tool_ends.iter().all(|output| !output.contains("[context:")),
+        "meter must stay out of ToolEnd output so frontends still see the tool's own tail: {tool_ends:?}"
+    );
     fs::remove_dir_all(cwd).unwrap();
 }
 

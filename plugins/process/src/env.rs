@@ -35,6 +35,16 @@ pub fn overlay() -> Vec<(String, Option<String>)> {
         .unwrap_or_default()
 }
 
+/// Read one variable with the session overlay applied over the process environment.
+pub fn get(name: &str) -> Option<String> {
+    if let Ok(changes) = CHANGES.lock()
+        && let Some(overlaid) = changes.get(name)
+    {
+        return overlaid.clone();
+    }
+    std::env::var(name).ok()
+}
+
 /// Put the overlay onto a command that has not been started.
 pub fn apply(command: &mut std::process::Command) {
     for (name, value) in overlay() {
@@ -111,21 +121,28 @@ pub fn changed(dump: &[u8]) -> Vec<(String, Option<String>)> {
 /// command that calls `exit` never reaches the dump, and then nothing is
 /// adopted, which is the right answer rather than a guess.
 pub async fn run_here(cwd: &std::path::Path, line: &str) -> (bool, String) {
-    let dump = std::env::temp_dir().join(format!("elmee-env-{}-{}", std::process::id(), fresh()));
+    let dump = private_env_file();
     let script = format!(
         "{line}
 __elmee_status=$?
-env -0 > {dump:?} 2>/dev/null
+if [ -n \"$1\" ]; then env -0 > \"$1\" 2>/dev/null; fi
 exit $__elmee_status"
     );
     let mut command = tokio::process::Command::new(crate::shell());
-    command.arg("-c").arg(&script).current_dir(cwd);
+    command
+        .arg("-c")
+        .arg(&script)
+        .arg("elmee")
+        .arg(dump.as_deref().unwrap_or(std::path::Path::new("")))
+        .current_dir(cwd);
     apply(command.as_std_mut());
     let outcome = crate::command(&mut command, std::time::Duration::from_secs(600), "shell command").await;
-    if let Ok(bytes) = std::fs::read(&dump) {
-        adopt(changed(&bytes));
+    if let Some(dump) = dump {
+        if let Ok(bytes) = std::fs::read(&dump) {
+            adopt(changed(&bytes));
+        }
+        let _ = std::fs::remove_file(&dump);
     }
-    let _ = std::fs::remove_file(&dump);
     match outcome {
         Ok(output) => {
             let mut text = output.stdout;
@@ -151,9 +168,26 @@ exit $__elmee_status"
     }
 }
 
-fn fresh() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+/// Owner-only temporary file for capturing the shell's post-command environment.
+/// Created up front with `create_new` and mode `0600` so secrets in the
+/// environment are never written to a predictable or world-readable path.
+fn private_env_file() -> Option<std::path::PathBuf> {
+    use std::fs::OpenOptions;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let dir = std::env::temp_dir();
+    for _ in 0..8 {
+        let path = dir.join(elmee_core::unique("elmee-env"));
+        let mut open = OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        open.mode(0o600);
+        if open.open(&path).is_ok() {
+            return Some(path);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

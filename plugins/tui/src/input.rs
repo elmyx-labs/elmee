@@ -78,16 +78,7 @@ impl Editor {
     /// are shown together and the part that matched is pointed at.
     pub fn search_matches(&self, window: usize) -> Option<(&str, Vec<&str>, usize)> {
         let (query, back) = self.search.as_ref()?;
-        // Each prompt once, at its most recent use: the same line sent five
-        // times is one thing to find, not five rows of it.
-        let mut seen = std::collections::HashSet::new();
-        let all: Vec<&str> = self
-            .history
-            .iter()
-            .rev()
-            .filter(|entry| entry.contains(query.as_str()) && seen.insert(entry.as_str()))
-            .map(String::as_str)
-            .collect();
+        let all = self.search_entries(query);
         if all.is_empty() {
             return Some((query, Vec::new(), 0));
         }
@@ -143,9 +134,21 @@ impl Editor {
         (from.min(to)..to).filter(move |index| self.history[*index].starts_with(&prefix))
     }
 
-    /// The `back`-th most recent history entry containing `query`.
+    /// Deduplicated matches, newest first — one list shared by display and selection
+    /// so Ctrl+R always accepts the entry it highlighted.
+    fn search_entries(&self, query: &str) -> Vec<&str> {
+        let mut seen = std::collections::HashSet::new();
+        self.history
+            .iter()
+            .rev()
+            .filter(|entry| entry.contains(query) && seen.insert(entry.as_str()))
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// The `back`-th most recent distinct history entry containing `query`.
     fn search_match(&self, query: &str, back: usize) -> Option<&str> {
-        self.history.iter().rev().filter(|entry| entry.contains(query)).nth(back).map(String::as_str)
+        self.search_entries(query).get(back).copied()
     }
 
     /// The editing keys shared by every text field (main input and dialog
@@ -316,7 +319,11 @@ impl Editor {
     pub fn word_left(&mut self) {
         let before = &self.text[..self.cursor];
         let trimmed = before.trim_end_matches(|character: char| !is_word(character));
-        self.cursor = trimmed.rfind(|character: char| !is_word(character)).map_or(0, |at| at + 1);
+        self.cursor = trimmed
+            .char_indices()
+            .rev()
+            .find(|(_, character)| !is_word(*character))
+            .map_or(0, |(at, character)| at + character.len_utf8());
     }
 
     /// To the end of this word, or of the next if already there.
@@ -332,8 +339,12 @@ impl Editor {
         let start = self.line_start();
         let before = &self.text[start..self.cursor];
         let trimmed = before.trim_end();
-        let word_start =
-            start + trimmed.rfind(|character: char| character.is_whitespace()).map_or(0, |at| at + 1);
+        let word_start = start
+            + trimmed
+                .char_indices()
+                .rev()
+                .find(|(_, character)| character.is_whitespace())
+                .map_or(0, |(at, character)| at + character.len_utf8());
         self.text.replace_range(word_start..self.cursor, "");
         self.cursor = word_start;
     }
@@ -754,5 +765,33 @@ mod tests {
         editor.up();
         assert_eq!(editor.text(), "kept");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn word_motion_and_kill_respect_multibyte_boundaries() {
+        let mut editor = Editor::default();
+        editor.insert_str("foo—bar");
+        editor.word_left();
+        assert_eq!(&editor.text()[editor.cursor..], "bar");
+
+        editor.replace("foo\u{00a0}bar");
+        editor.kill_word();
+        assert_eq!(editor.text(), "foo\u{00a0}");
+    }
+
+    #[test]
+    fn reverse_search_accepts_the_same_deduplicated_entry_it_highlights() {
+        let mut editor = Editor::default();
+        for prompt in ["alpha one", "alpha two", "alpha two"] {
+            editor.insert_str(prompt);
+            editor.take();
+        }
+        editor.search_step();
+        editor.paste_search("alpha");
+        editor.search_step();
+        let (_, shown, selected) = editor.search_matches(5).unwrap();
+        assert_eq!(shown[selected], "alpha one");
+        editor.search_accept();
+        assert_eq!(editor.text(), "alpha one");
     }
 }

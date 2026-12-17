@@ -204,7 +204,9 @@ pub fn route(app: &mut App, line: &str) -> Action {
             if arguments.is_empty() {
                 Action::ResumeList
             } else {
-                Action::Worker(Cmd::OpenSession(PathBuf::from(arguments)))
+                let path = PathBuf::from(arguments);
+                let resolved = if path.is_absolute() { path } else { app.cwd.join(path) };
+                Action::Worker(Cmd::OpenSession(resolved))
             }
         }
         "rewind" => Action::Worker(Cmd::RewindList),

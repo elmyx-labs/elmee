@@ -111,7 +111,7 @@ pub(super) fn apply(workspace: &mut Workspace, args: &PatchArgs) -> Result<Strin
                 report.push(format!("D {}", change.path));
             }
             Kind::Update => {
-                let (_, relative, disk, expected) = workspace.edit_source(&change.path)?;
+                let (relative, disk, expected) = workspace.edit_source(&change.path)?;
                 // A second section for the same file continues the first
                 // rather than fighting it over the same original text.
                 let mut text = staged
@@ -157,20 +157,18 @@ pub(super) fn apply(workspace: &mut Workspace, args: &PatchArgs) -> Result<Strin
                             cursor = text.len();
                         }
                         let ending = if text[..cursor].ends_with("\r\n") { "\r\n" } else { "\n" };
-                        let mut new = hunk.new.join("\n").replace('\n', ending);
+                        let mut new = hunk.new.join(ending);
                         if cursor > 0 && !text[..cursor].ends_with('\n') {
                             new.insert_str(0, ending);
                         }
-                        if !new.ends_with(ending) {
-                            new.push_str(ending);
-                        }
+                        new.push_str(ending);
                         text.insert_str(cursor, &new);
                         cursor += new.len();
                         continue;
                     }
                     let (after, next) =
-                        edit(&text, &old, &hunk.new.join("\n"), cursor, index == 0 && hunk.anchor.is_none())
-                            .map_err(|error| {
+                        edit(&text, &old, &hunk.new, cursor, index == 0 && hunk.anchor.is_none()).map_err(
+                            |error| {
                                 Error::Tool(format!(
                                     "hunk {} of {} in {} did not apply, so nothing in this patch was \
                              written: {error}",
@@ -178,10 +176,12 @@ pub(super) fn apply(workspace: &mut Workspace, args: &PatchArgs) -> Result<Strin
                                     change.hunks.len(),
                                     change.path
                                 ))
-                            })?;
+                            },
+                        )?;
                     text = after;
                     cursor = next;
                 }
+                staged.retain(|stage| !matches!(stage, Stage::Write { relative: at, .. } if *at == relative));
                 match &change.move_to {
                     Some(destination) => {
                         let created = workspace.creation_target(destination)?;
@@ -190,9 +190,6 @@ pub(super) fn apply(workspace: &mut Workspace, args: &PatchArgs) -> Result<Strin
                         report.push(format!("R {} -> {destination}", change.path));
                     }
                     None => {
-                        staged.retain(
-                            |stage| !matches!(stage, Stage::Write { relative: at, .. } if *at == relative),
-                        );
                         staged.push(Stage::Write { relative, text, expected: Some(expected) });
                         report.push(format!("M {}", change.path));
                     }

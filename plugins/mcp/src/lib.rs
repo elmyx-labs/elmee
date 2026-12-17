@@ -230,7 +230,7 @@ impl McpRegistry {
         lines.join("\n")
     }
 
-    pub async fn call(&mut self, name: &str, arguments: &str) -> Result<(String, Vec<Image>)> {
+    pub async fn call(&mut self, name: &str, arguments: &str) -> Result<(String, Vec<Image>, bool)> {
         let (server, original) =
             self.routes.get(name).cloned().ok_or_else(|| Error::Tool(format!("unknown MCP tool: {name}")))?;
         let arguments: Value = serde_json::from_str(arguments)?;
@@ -238,7 +238,10 @@ impl McpRegistry {
             .request("tools/call", json!({"name": original, "arguments": arguments}))
             .await;
         match result {
-            Ok(result) => Ok((render_result(&result)?, images_of(&result))),
+            Ok(result) => {
+                let is_error = result.get("isError").and_then(Value::as_bool) == Some(true);
+                Ok((render_result(&result)?, images_of(&result), is_error))
+            }
             // A server that has died says so once, with whatever it printed on
             // the way out; "closed stdout" alone sends the agent looking at its
             // own arguments for a fault that is not there.
@@ -293,8 +296,7 @@ impl Handler for McpPlugin {
     fn execute<'a>(&'a mut self, call: &'a ToolCall) -> PluginFuture<'a, ToolOutcome> {
         Box::pin(async move {
             match self.registry.call(&call.function.name, &call.function.arguments).await {
-                Ok((output, images)) => {
-                    let failed = output.starts_with("Error:");
+                Ok((output, images, failed)) => {
                     let framed = elmee_core::text::fenced("mcp_output", " trusted=\"no\"", &output);
                     let mut outcome = if failed {
                         ToolOutcome::new(format!("Error: {framed}"), false)

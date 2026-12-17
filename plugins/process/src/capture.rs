@@ -135,7 +135,14 @@ async fn run(
             if let Some(mut stdin) = stdin
                 && let Some(input) = input
             {
-                stdin.write_all(input).await?;
+                // A child that decides and exits without reading all of stdin
+                // closes its pipe; masking its exit status with BrokenPipe hides
+                // the actual reason it stopped.
+                if let Err(error) = stdin.write_all(input).await
+                    && error.kind() != std::io::ErrorKind::BrokenPipe
+                {
+                    return Err(error);
+                }
             }
             Ok::<_, std::io::Error>(())
         };
@@ -179,5 +186,15 @@ mod tests {
         for chunk in 1..=257 {
             assert_eq!(render(chunk), expected, "chunk size {chunk}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_early_exit_that_closes_stdin_still_reports_its_status_and_output() {
+        let mut command = tokio::process::Command::new(crate::shell());
+        command.arg("-c").arg("echo refused >&2; exit 2");
+        let payload = vec![b'x'; 256 * 1024];
+        let output = feed(command, &payload, std::time::Duration::from_secs(5), "hook").await.unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stderr.contains("refused"), "{}", output.stderr);
     }
 }

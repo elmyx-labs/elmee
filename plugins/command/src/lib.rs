@@ -63,19 +63,20 @@ pub async fn expand(template: &str, arguments: &str, cwd: &Path) -> String {
 }
 
 async fn expand_in(template: &str, arguments: &str, cwd: &Path) -> String {
-    let words = arguments.split_whitespace().collect::<Vec<_>>();
-    let text = fill_positions(&template.replace("$ARGUMENTS", arguments), &words);
-    let mut expanded = String::with_capacity(text.len());
-    let mut rest = text.as_str();
+    // Expand trusted template shell blocks *before* splicing user arguments so
+    // an argument containing `` !`...` `` is never executed as a shell command.
+    let mut substituted = String::with_capacity(template.len());
+    let mut rest = template;
     while let Some(start) = rest.find("!`") {
         let Some(end) = rest[start + 2..].find('`') else { break };
         let command = &rest[start + 2..start + 2 + end];
-        expanded.push_str(&rest[..start]);
-        expanded.push_str(&run_substitution(command, cwd).await);
+        substituted.push_str(&rest[..start]);
+        substituted.push_str(&run_substitution(command, cwd).await);
         rest = &rest[start + 3 + end..];
     }
-    expanded.push_str(rest);
-    expanded
+    substituted.push_str(rest);
+    let words = arguments.split_whitespace().collect::<Vec<_>>();
+    fill_positions(&substituted.replace("$ARGUMENTS", arguments), &words)
 }
 
 /// Replace `$N` with the N-th word, matching the whole digit run: `$10` with
@@ -161,6 +162,11 @@ mod tests {
             expand("Fixed words.", "extra", &root).await,
             "Fixed words.\n\nextra",
             "nothing typed is dropped"
+        );
+        // Shell substitutions in user-supplied arguments stay literal text.
+        assert_eq!(
+            expand("Review $ARGUMENTS", "see !`printf INJECTED`", &root).await,
+            "Review see !`printf INJECTED`"
         );
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -154,8 +154,10 @@ the 160k tokens kept before older work is summarized. `/usage` names the
 model's window and whether its endpoint stated it or elmee is assuming one,
 and the `/model` list shows the window of every model that has said.
 
-`Enter` sends, `Ctrl+J` or `Alt+Enter` adds a line, `Ctrl+R` searches prompt
-history, and `Alt+←/→` and `Alt+Backspace` move and delete by word. `Ctrl+O`
+`Enter` sends, `Shift+Enter`, `Ctrl+J` or `Alt+Enter` adds a line, `Ctrl+R` searches prompt
+history, and `Alt+←/→` and `Alt+Backspace` move and delete by word. If no model
+is configured when the terminal starts and a `discoverOnStart` provider (such as
+LM Studio) answers with models, a startup picker opens before the first prompt. `Ctrl+O`
 opens the latest tool output; scroll with `↑/↓` or `PgUp/PgDn` and close with
 `Esc` or `Ctrl+O`. `Ctrl+D` quits when the draft is empty.
 

@@ -76,7 +76,8 @@ fn plain_checkout(cwd: &Path) -> Option<PathBuf> {
     if std::env::var_os("GIT_DIR").is_some() {
         return None;
     }
-    for directory in cwd.canonicalize().ok()?.ancestors() {
+    let canonical = cwd.canonicalize().ok()?;
+    for directory in canonical.ancestors() {
         let marker = directory.join(".git");
         if marker.is_dir() {
             return Some(directory.to_owned());
@@ -85,7 +86,7 @@ fn plain_checkout(cwd: &Path) -> Option<PathBuf> {
             return None;
         }
     }
-    Some(cwd.to_owned())
+    Some(canonical)
 }
 
 fn primary_worktree(output: &[u8]) -> Option<PathBuf> {
@@ -144,7 +145,11 @@ mod tests {
         assert_eq!(project_state_directory(&worktree), home, "a worktree is the same project");
         assert_eq!(project_state_directory(&repository.join("src")), home, "and so is a subdirectory");
         assert_ne!(project_state_directory(&elsewhere), home);
-        assert_eq!(project_root(&elsewhere), elsewhere, "no repository: the directory is the project");
+        assert_eq!(
+            project_root(&elsewhere),
+            elsewhere.canonicalize().unwrap(),
+            "no repository: the canonical directory is the project"
+        );
         let mut bare_roots = Vec::new();
         for name in ["one.git", "two.git"] {
             let bare = root.join(name);

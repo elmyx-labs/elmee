@@ -44,13 +44,13 @@ impl Workspace {
     }
 
     /// Current text plus the identity that must still be current at commit.
-    pub(super) fn edit_source(&self, path: &str) -> Result<(PathBuf, PathBuf, String, Fingerprint)> {
+    pub(super) fn edit_source(&self, path: &str) -> Result<(PathBuf, String, Fingerprint)> {
         let target = self.resolve(path)?;
         let bytes = fs::read(&target)?;
         let current = fingerprint(&bytes);
         let text =
             String::from_utf8(bytes).map_err(|_| Error::Tool(format!("{} is not UTF-8 text", path)))?;
-        Ok((target.clone(), target, text, current))
+        Ok((target, text, current))
     }
 
     /// Where a file that does not exist yet would go.

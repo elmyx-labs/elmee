@@ -702,6 +702,7 @@ impl Runtime {
         }
         let deadline = tokio::time::Instant::now() + Duration::from_millis(args.timeout_ms.min(300_000));
         loop {
+            self.surface_dead_supervisors();
             let notified = self.task_notify.notified();
             let selected: Vec<TaskView> = {
                 let state = self.state.lock().unwrap();

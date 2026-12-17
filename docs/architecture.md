@@ -141,7 +141,7 @@ prompt and stays where it is.
 
 Two things bound that prompt, and the application owns both:
 
-- a byte ceiling asserted in a test beside the prompt — 1536 for the coding
+- a byte ceiling asserted in a test beside the prompt — 2048 for the coding
   base. It is a forcing function: it moves by decision, and the test comment
   records why it moved;
 - a checked-in rendering of the whole assembled prompt for one fixed minimal
@@ -170,7 +170,7 @@ independent contributor appears whose content is not about one tool.
 selected model provider
     + built-in coding ToolSet
     + project hooks
-    + workspace service with snapshots
+    + workspace service
     + project memory
     + per-directory project directives
     + JSONL or memory session

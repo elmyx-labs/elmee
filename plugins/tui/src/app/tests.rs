@@ -288,7 +288,8 @@ fn a_frame_costs_the_visible_tail_and_not_the_session() {
             app.cells.push(Cell::User(format!("question {i}")));
             app.cells.push(Cell::Assistant { text: "answer ".repeat(200), done: true, flushed: 0 });
             app.cells.push(Cell::Tool {
-                name: "read".into(),
+                id: format!("call-{i}"),
+                name: "exec".into(),
                 arguments: "{}".into(),
                 output: Some("line\n".repeat(400)),
                 ok: true,
@@ -690,4 +691,43 @@ fn going_back_offers_the_files_only_where_they_were_recorded() {
     let picker = app.picker.as_ref().expect("a list of prompts");
     assert_eq!(picker.items, [("9".to_owned(), "latest".to_owned()), ("2".to_owned(), "first".to_owned())]);
     assert_eq!(app.recorded, [2]);
+}
+
+#[test]
+fn tool_end_matches_by_call_id_and_preserves_failure_status() {
+    let mut app = App::new("m".into(), "s".into(), Vec::new(), std::env::temp_dir(), false);
+    app.apply(Out::Event(AgentEvent::ToolStart {
+        id: "call-a".into(),
+        name: "exec".into(),
+        arguments: r#"{"command":"a"}"#.into(),
+    }));
+    app.apply(Out::Event(AgentEvent::ToolStart {
+        id: "call-b".into(),
+        name: "exec".into(),
+        arguments: r#"{"command":"b"}"#.into(),
+    }));
+    app.apply(Out::Event(AgentEvent::ToolEnd {
+        id: "call-a".into(),
+        name: "exec".into(),
+        ok: false,
+        duration_ms: 1,
+        output: "permission denied".into(),
+    }));
+    app.apply(Out::Event(AgentEvent::ToolEnd {
+        id: "call-b".into(),
+        name: "exec".into(),
+        ok: true,
+        duration_ms: 1,
+        output: "ok".into(),
+    }));
+    let tools: Vec<_> = app.cells.iter().filter(|cell| matches!(cell, Cell::Tool { .. })).collect();
+    assert_eq!(tools.len(), 2);
+    assert!(matches!(
+        tools[0],
+        Cell::Tool { id, output: Some(output), ok: false, .. } if id == "call-a" && output == "permission denied"
+    ));
+    assert!(matches!(
+        tools[1],
+        Cell::Tool { id, output: Some(output), ok: true, .. } if id == "call-b" && output == "ok"
+    ));
 }

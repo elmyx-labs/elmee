@@ -105,11 +105,10 @@ impl Directives {
 
 /// Every path a call named, wherever it sits in the arguments.
 ///
-/// Keyed on the argument name rather than on a list of tools: `read` and any
-/// MCP tool following the same convention call it `path`, so they are picked
-/// up for free. A patch names its files in its own grammar instead, and a
-/// shell command names no directory it is not already running in — which is
-/// the workspace root startup already covered.
+/// Keyed on the argument shape rather than on a list of tools: MCP tools and
+/// `view_image` call it `path`, a patch names its files in its headers, and a
+/// shell command names files or directories in its tokens (validated against
+/// the workspace roots by `directory`, so non-path words are ignored).
 fn paths(arguments: &str) -> Vec<String> {
     let mut found = Vec::new();
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments) {
@@ -117,8 +116,30 @@ fn paths(arguments: &str) -> Vec<String> {
         if let Some(patch) = value["patch"].as_str() {
             found.extend(patched(patch));
         }
+        if let Some(command) = value["command"].as_str() {
+            found.extend(command_paths(command));
+        }
     }
     found
+}
+
+/// Candidate path tokens from a shell command line. Non-existent words are
+/// filtered out when `directory()` canonicalizes and checks workspace roots.
+fn command_paths(command: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in command.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')')) {
+        let token = raw.trim_matches(|c: char| matches!(c, '\'' | '"' | '`' | ',' | '<' | '>'));
+        if token.is_empty() || token.starts_with('-') {
+            continue;
+        }
+        if let Some((_, value)) = token.split_once('=')
+            && !value.is_empty()
+        {
+            out.push(value.trim_matches(['\'', '"']).to_owned());
+        }
+        out.push(token.to_owned());
+    }
+    out
 }
 
 /// The files a patch acts on, read from its headers.
@@ -294,6 +315,13 @@ mod tests {
         let arrived = after(&mut directives, &arguments).await;
         assert!(arrived.contains("rule one") && arrived.contains("rule two"), "{arrived}");
         assert_eq!(after(&mut directives, &arguments).await, "");
+
+        // A shell command touching a subdirectory also delivers its rules.
+        fs::create_dir_all(root.join("three")).unwrap();
+        fs::write(root.join("three/AGENTS.md"), "rule three").unwrap();
+        fs::write(root.join("three/file.rs"), "").unwrap();
+        let exec = serde_json::json!({ "command": "cat three/file.rs" }).to_string();
+        assert!(after(&mut directives, &exec).await.contains("rule three"));
         fs::remove_dir_all(root).unwrap();
     }
 }

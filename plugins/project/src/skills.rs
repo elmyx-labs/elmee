@@ -27,9 +27,11 @@ impl Skill {
     /// The instructions themselves, without the metadata block above them.
     pub fn body(&self) -> Result<String> {
         let content = fs::read_to_string(&self.path)?;
-        let body =
-            content.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")).map(|(_, body)| body);
-        Ok(body.unwrap_or(&content).trim().to_owned())
+        let normalized = content.replace("\r\n", "\n");
+        let body = normalized.strip_prefix("---\n").and_then(|rest| {
+            rest.split_once("\n---\n").map(|(_, body)| body).or_else(|| rest.ends_with("\n---").then_some(""))
+        });
+        Ok(body.unwrap_or(&normalized).trim().to_owned())
     }
 }
 
@@ -51,12 +53,18 @@ pub fn discover(cwd: &Path) -> Result<Vec<Skill>> {
     // and the usage count all refer to the same skill.
     for root in roots(cwd) {
         let mut paths = Vec::new();
-        collect(&root, &mut paths)?;
+        collect(&root, &mut paths);
         paths.sort();
         for path in paths {
-            let skill = parse(path)?;
-            if names.insert(skill.name.clone()) {
-                skills.push(skill);
+            match parse(path.clone()) {
+                Ok(skill) => {
+                    if names.insert(skill.name.clone()) {
+                        skills.push(skill);
+                    }
+                }
+                Err(error) => {
+                    elmee_core::diagnostic!("elmee: skipping skill {}: {error}", path.display());
+                }
             }
         }
     }
@@ -71,23 +79,29 @@ pub fn discover(cwd: &Path) -> Result<Vec<Skill>> {
 /// eight levels is far past any real layout and ends one.
 const MAX_DEPTH: usize = 8;
 
-fn collect(directory: &Path, output: &mut Vec<PathBuf>) -> Result<()> {
-    collect_within(directory, MAX_DEPTH, output)
+fn collect(directory: &Path, output: &mut Vec<PathBuf>) {
+    collect_within(directory, MAX_DEPTH, output);
 }
 
-fn collect_within(directory: &Path, depth: usize, output: &mut Vec<PathBuf>) -> Result<()> {
+fn collect_within(directory: &Path, depth: usize, output: &mut Vec<PathBuf>) {
     if depth == 0 || !directory.is_dir() {
-        return Ok(());
+        return;
     }
-    for entry in fs::read_dir(directory)? {
-        let path = entry?.path();
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) => {
+            elmee_core::diagnostic!("elmee: skipping skill directory {}: {error}", directory.display());
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
         if path.is_dir() {
-            collect_within(&path, depth - 1, output)?;
+            collect_within(&path, depth - 1, output);
         } else if path.is_file() && path.file_name().and_then(|name| name.to_str()) == Some("SKILL.md") {
             output.push(path);
         }
     }
-    Ok(())
 }
 
 fn parse(path: PathBuf) -> Result<Skill> {
@@ -156,7 +170,12 @@ pub fn budget(skills: &mut [Skill], total: usize) {
 fn truncate(text: &mut String, limit: usize) {
     const ELLIPSIS: char = '…';
     if text.len() > limit {
-        let kept = elmee_core::text::head(text, limit.saturating_sub(ELLIPSIS.len_utf8())).len();
+        if limit < ELLIPSIS.len_utf8() {
+            let kept = elmee_core::text::head(text, limit).len();
+            text.truncate(kept);
+            return;
+        }
+        let kept = elmee_core::text::head(text, limit - ELLIPSIS.len_utf8()).len();
         text.truncate(kept);
         text.push(ELLIPSIS);
     }
@@ -206,7 +225,7 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, skills.join("kb")).unwrap();
 
         let mut found = Vec::new();
-        collect(&skills, &mut found).unwrap();
+        collect(&skills, &mut found);
         assert_eq!(found.len(), 1, "the linked collection is what a person installed: {found:?}");
         assert_eq!(parse(found.remove(0)).unwrap().description, "the vault");
 
@@ -214,7 +233,7 @@ mod tests {
         // instead of the walk never returning.
         std::os::unix::fs::symlink(&skills, elsewhere.join("loop")).unwrap();
         let mut looped = Vec::new();
-        collect(&skills, &mut looped).unwrap();
+        collect(&skills, &mut looped);
         assert!(!looped.is_empty(), "a loop must not swallow the real skill");
         let _ = fs::remove_dir_all(root);
     }

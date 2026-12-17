@@ -64,7 +64,7 @@ Every in-process plugin contributes one or more of three roles:
 | Role | Meaning |
 | --- | --- |
 | Service | A typed capability read by the kernel or the application. |
-| Handler | Model-facing tools and plugin-owned runtime commands. |
+| Handler | Model-facing tools. |
 | Middleware | Bounded policy at stable points in the agent loop. |
 
 A plugin declares into a write-only transaction. The registry validates names

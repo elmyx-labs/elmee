@@ -19,7 +19,6 @@ pub mod codex_login;
 
 use std::{
     path::PathBuf,
-    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -252,12 +251,6 @@ pub fn new_session_id() -> String {
     format!("{}-{}-4{}-a{}-{}", &hex[..8], &hex[8..12], &hex[13..16], &hex[17..20], &hex[20..32])
 }
 
-/// Legacy process identity for callers without a session.
-pub fn session_id() -> String {
-    static ID: Mutex<Option<String>> = Mutex::new(None);
-    ID.lock().unwrap().get_or_insert_with(new_session_id).clone()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,9 +306,8 @@ mod tests {
     }
 
     #[test]
-    fn a_session_id_is_stable_and_shaped_like_the_endpoint_expects() {
-        let id = session_id();
-        assert_eq!(id, session_id());
+    fn a_session_id_is_shaped_like_the_endpoint_expects() {
+        let id = new_session_id();
         let parts: Vec<usize> = id.split('-').map(str::len).collect();
         assert_eq!(parts, [8, 4, 4, 4, 12], "{id}");
     }

@@ -34,9 +34,8 @@ of these dimensions:
 
 Conversely, every noun does not need its own crate. Closely coupled roles can
 live together when splitting them would create an integration protocol larger
-than the implementation. A tool family and the workspace it reads and writes
-through are one example: what was read and what is about to be overwritten are
-shared state.
+than the implementation. A tool family and the workspace it edits through are one example: resolved paths
+and the fingerprints verified before overwriting are shared state.
 
 The project is therefore best described as a **statically composed modular
 monolith**, not an ecosystem of dynamically loaded native plugins.

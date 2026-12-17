@@ -267,6 +267,7 @@ where
                 observer.progress(TaskStatus::Waiting, "a question for the parent");
                 let response =
                     observer.interaction(asked.iter().map(|(_, question)| question.clone()).collect()).await;
+                progress = Instant::now();
                 observer.progress(TaskStatus::Running, "resumed");
                 let _ = send(&mut stdin, answer(id, filled(&asked, response))).await;
             }

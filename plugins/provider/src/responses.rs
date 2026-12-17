@@ -100,10 +100,8 @@ impl Provider for Responses {
         let started = Instant::now();
         let mut body = request_body(&self.model, messages, tools, self.reasoning_effort);
         // One key per conversation routes its requests to the cache that
-        // already holds its prefix; independent calls may come back together,
-        // which is a round trip saved for every file read beside another.
+        // already holds its prefix.
         body["prompt_cache_key"] = json!(self.context.key());
-        body["parallel_tool_calls"] = json!(true);
         let encoding = Instant::now();
         let encoded = serde_json::to_vec(&body)?;
         let mut metrics =
@@ -164,7 +162,7 @@ fn request_body(
         "input": input,
         "tools": tools.iter().map(flatten_tool).collect::<Vec<_>>(),
         "tool_choice": "auto",
-        "parallel_tool_calls": false,
+        "parallel_tool_calls": true,
         // Nothing is left on the server: the session file is the record,
         // and a stored response would be a second one nobody prunes.
         "store": false,

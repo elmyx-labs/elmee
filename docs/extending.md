@@ -44,7 +44,7 @@ Do not split by noun alone. Do not merge merely to reduce crate count.
 | Need | Role |
 | --- | --- |
 | Share typed data or an implementation | Service |
-| Offer a model tool or plugin-owned command | Handler |
+| Offer a model tool | Handler |
 | Observe or modify a stable loop event | Middleware |
 | Present/drive the whole process | Frontend adapter over the host, outside registry |
 
@@ -155,7 +155,7 @@ a supported first-class model wire format. The adapter must:
 - recognize an explicit protocol terminal event;
 - treat EOF before that terminal event as failure;
 - surface in-stream error objects as errors;
-- retry only when no visible output has been emitted;
+- retry only when no visible answer text has been emitted;
 - report input/output tokens consistently;
 - bound response/frame size and time;
 - keep credentials and refresh policy inside the adapter.

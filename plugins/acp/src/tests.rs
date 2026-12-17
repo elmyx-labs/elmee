@@ -305,3 +305,21 @@ fn a_system_prompt_is_taken_as_asked_or_refused() {
     assert!(given("append", json!([{ "type": "image", "data": "" }])).is_err());
     assert!(system_prompt(&json!({})).unwrap().is_none());
 }
+
+#[tokio::test]
+async fn a_client_error_reply_reaches_the_caller_instead_of_turning_into_null() {
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+    let client = Client::new(out_tx);
+    let waiter = client.clone();
+    let reply = tokio::task::LocalSet::new()
+        .run_until(async {
+            let ask =
+                tokio::task::spawn_local(async move { waiter.ask("mcp/message", json!({}), false).await });
+            let request = out_rx.recv().await.unwrap();
+            client
+                .answered(&request["id"], &json!({ "error": { "code": -32601, "message": "no such tool" } }));
+            ask.await.unwrap().unwrap()
+        })
+        .await;
+    assert_eq!(reply["error"]["message"], "no such tool");
+}

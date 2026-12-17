@@ -362,6 +362,7 @@ impl Runtime {
     /// Follow a /model switch so children and the registration stay current.
     pub fn set_model(&self, model: String) {
         self.state.lock().unwrap().model = model;
+        self.reporter().publish_status(None);
     }
 
     pub fn model(&self) -> String {

@@ -419,7 +419,7 @@ impl Attention {
 }
 
 /// Pipe text into the platform clipboard tool (pbcopy / xclip / wl-copy).
-fn copy_to_clipboard(app: &mut App, text: &str) {
+fn copy_to_clipboard(text: &str) -> std::result::Result<String, String> {
     let mut started = false;
     let mut failures = Vec::new();
     for tool in [&["pbcopy"][..], &["xclip", "-selection", "clipboard"], &["wl-copy"]] {
@@ -454,14 +454,13 @@ fn copy_to_clipboard(app: &mut App, text: &str) {
         drop(stdin);
         match child.wait() {
             Ok(status) if status.success() => {
-                app.cells.push(app::Cell::Info("copied the last reply to the clipboard".to_owned()));
-                return;
+                return Ok("copied the last reply to the clipboard".to_owned());
             }
             Ok(status) => failures.push(format!("{} exited with {status}", tool[0])),
             Err(error) => failures.push(format!("could not wait for {}: {error}", tool[0])),
         }
     }
-    app.cells.push(app::Cell::Error(clipboard_failure_message(started, &failures)));
+    Err(clipboard_failure_message(started, &failures))
 }
 
 fn clipboard_failure_message(started: bool, failures: &[String]) -> String {

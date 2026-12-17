@@ -89,7 +89,6 @@ pub struct Agent {
     /// Set when a compaction failed to free room, so the next turn does not
     /// spend another full request on a summary that cannot help.
     compaction_is_futile: bool,
-    /// What the agent is working through. The single copy.
     /// Total tokens this agent may spend before it stops, or 0 for no limit.
     /// Checked before every request, because the only reliable moment to not
     /// spend money is before spending it.
@@ -510,6 +509,7 @@ impl Agent {
                     crate::text::middle(&outcome.output, ceiling)
                 );
             }
+            let mut extra = String::new();
             if executed {
                 match self
                     .plugins
@@ -526,8 +526,8 @@ impl Agent {
                     Ok(effects) => {
                         for effect in effects {
                             if let MiddlewareEffect::AddContext(text) = effect {
-                                outcome.output.push('\n');
-                                outcome.output.push_str(&text);
+                                extra.push('\n');
+                                extra.push_str(&text);
                             }
                         }
                     }
@@ -537,9 +537,8 @@ impl Agent {
                     }
                 }
             }
-            if index == last {
-                outcome.output.push_str(&self.meter());
-            }
+            // Frontends see the tool's own output — keeping its trailing exit
+            // status intact — while model-only additions ride the session copy.
             on_event(AgentEvent::ToolEnd {
                 id: call.id.clone(),
                 name: call.function.name.clone(),
@@ -547,6 +546,10 @@ impl Agent {
                 duration_ms: started.elapsed().as_millis(),
                 output: outcome.output.clone(),
             });
+            outcome.output.push_str(&extra);
+            if index == last {
+                outcome.output.push_str(&self.meter());
+            }
             self.session.push(Message::tool(call.id.clone(), outcome.output))?;
             if !outcome.images.is_empty() {
                 pictures.push((call.id, outcome.images));

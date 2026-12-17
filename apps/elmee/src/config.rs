@@ -68,7 +68,7 @@ pub struct Config {
     /// them, which is what every agent got before roles existed.
     pub skills: Option<Vec<String>>,
     /// Which tools it is offered. This
-    /// is about attention — a reviewer carrying eleven schemas it will never
+    /// is about attention — a reviewer carrying schemas it will never
     /// call pays for them on every request.
     pub tools: Option<Vec<String>>,
 }
@@ -244,9 +244,10 @@ fn parse_reasoning_effort(value: &str) -> Result<ReasoningEffortSetting> {
 // A plain literal, flush against the left margin: an escaped newline would
 // swallow the leading whitespace that aligns the option descriptions.
 pub const HELP: &str = "\
-Usage: elmee --model MODEL [options] [PROMPT]
+Usage: elmee [options] [PROMPT]
 
-Without PROMPT, elmee starts the interactive TUI. With PROMPT it runs
+Without PROMPT, elmee starts the interactive TUI (opening a model picker if no
+model is configured and a discoverOnStart provider answers). With PROMPT it runs
 headless: the final answer goes to stdout. PROMPT of - reads stdin.
 
 Commands:
@@ -257,6 +258,8 @@ Commands:
                                directory (--stdin adds an untrusted payload)
 
 Options:
+  -h, --help                   Print this help and exit
+  -V, --version                Print version and exit
   -m, --model MODEL            provider/model spec against models.json (bare
                                names hit the default endpoint; falls back to
                                defaultModel, then to whichever model was used last)
@@ -283,8 +286,8 @@ Options:
   --explain-plugins            Resolve the graph, print its stable manifest,
                                and exit before running a frontend
   --name NAME                  Project-visible name for peer messaging
-  --role NAME                  Start as a role declared in .elmee/roles: its
-                               instructions, skills and tools
+  --role NAME                  Start as a role from .elmee/roles, ~/.elmee/roles
+                               or built-ins (research, workspace)
   --skills NAMES               Offer only these skills (comma separated)
   --tools NAMES                Offer only these tools (comma separated)
   --system-prompt TEXT         Replace the built-in system prompt
@@ -296,13 +299,18 @@ entry with a built-in's name changes only the fields it names, and null removes
 the built-in. A provider that lists models offers those; one that lists none is
 asked what it serves. \"discover\": true or false says so outright,
 \"discoverOnStart\": true asks when a terminal starts (LM Studio does by
-default), and \"discoverPrefixes\" or \"discoverExclude\" filter what is found.
-Project .elmee/models.json files may only select a default and add model IDs or
-contextWindow metadata for machine-declared providers.
+default), \"listing\": \"lmstudio\" reads LM Studio's loaded context length with
+/models fallback, and \"discoverPrefixes\" or \"discoverExclude\" filter what is
+found. Project .elmee/models.json files may only select a default and add model
+IDs or contextWindow metadata for machine-declared providers.
 
 Environment:
   ELMEE_MODEL                   model when -m/--model is omitted
   ELMEE_REASONING_EFFORT        reasoning depth when the flag is omitted
+  ELMEE_BASE_URL                override built-in ollama endpoint URL
+  ELMEE_API_KEY                 fallback API key for openai-completions providers
+  OPENAI_API_KEY                fallback API key for non-loopback providers
+  ELMEE_MESH_ROOT               override shared project mesh directory
   ELMEE_TOOL_TIMEOUT_SECS       foreground command timeout in seconds
                                 (default 120; finish hooks 600)
   ELMEE_MCP_EXIT_GRACE_MS       how long a hung-up MCP server gets to exit
@@ -310,7 +318,9 @@ Environment:
   ELMEE_AGENT_IDLE_SECS         stop a background agent silent this long
                                 (default 600; 0 disables the watchdog)
   ELMEE_AGENT_MAX_SECS          wall-clock ceiling on a background agent
-                                (default 0: none)";
+                                (default 0: none)
+  ELMEE_TUI_NOTIFY_SECS         turn duration before bell/notify (default 15; 0 off)
+  ELMEE_TUI_TITLE               set to off to leave the terminal title alone";
 
 #[cfg(test)]
 mod tests {

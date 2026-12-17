@@ -132,23 +132,38 @@ pub fn abandon(cwd: &Path, id: &str) {
     let _ = stop(cwd, id, false);
     abandoned().insert(id.to_owned());
     let (cwd, id) = (cwd.to_owned(), id.to_owned());
-    tokio::spawn(async move {
-        for _ in 0..40 {
-            if outcome(&cwd, &id).is_some() {
-                break;
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::spawn(async move {
+            for _ in 0..40 {
+                if outcome(&cwd, &id).is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        // Asked first, and told if it would not listen.
-        if outcome(&cwd, &id).is_none() {
+            // Asked first, and told if it would not listen.
+            if outcome(&cwd, &id).is_none() {
+                let _ = stop(&cwd, &id, true);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            forget(&cwd, &id);
             abandoned().remove(&id);
-            let _ = stop(&cwd, &id, true);
-            abandoned().insert(id.clone());
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        forget(&cwd, &id);
-        abandoned().remove(&id);
-    });
+        });
+    } else {
+        std::thread::spawn(move || {
+            for _ in 0..40 {
+                if outcome(&cwd, &id).is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if outcome(&cwd, &id).is_none() {
+                let _ = stop(&cwd, &id, true);
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            forget(&cwd, &id);
+            abandoned().remove(&id);
+        });
+    }
 }
 
 /// End every one of `ids` still running: asked now, made to after a grace
@@ -304,7 +319,7 @@ fn claim_slot_in(base: &Path) -> Result<fs::File> {
 
 /// Stop the whole process group recorded for a live run.
 fn stop(cwd: &Path, id: &str, force: bool) -> Result<()> {
-    let run = list(cwd)
+    let run = list_in(&directory(cwd))
         .into_iter()
         .find(|run| run.id == id)
         .ok_or_else(|| Error::Tool(format!("unknown run {id}")))?;

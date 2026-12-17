@@ -75,20 +75,24 @@ one down is the choice a filter would undo. For example:
 ```
 
 Supported provider protocol values are `openai-completions` and
-`openai-responses`; Codex uses the Responses adapter with subscription
-authentication. Endpoints are declared, never guessed by probing.
+`openai-responses`; Codex uses the Responses adapter with `"subscription": "codex"`
+(and optional `"clientVersion"` to override the version sent to the catalogue
+endpoint). Built-in `ollama` also honours `ELMEE_BASE_URL` when set. Endpoints
+are declared, never guessed by probing.
 
 Model resolution order is:
 
 1. `-m` / `--model`;
 2. `ELMEE_MODEL`;
 3. project then machine `defaultModel`;
-4. the model remembered from the previous run.
+4. the model remembered from the previous run;
+5. in a terminal, the startup model picker populated by `discoverOnStart` providers (such as LM Studio).
 
-A provider without `apiKey` or `apiKeyEnv` takes `ELMEE_API_KEY` from the
-environment, then `OPENAI_API_KEY` — except that `OPENAI_API_KEY`, a cloud
-credential, is never sent to an address on this machine, where whatever listens
-on the port would receive it.
+A provider without `apiKey` or `apiKeyEnv` falls back to `ELMEE_API_KEY` (for
+`openai-completions`) and `OPENAI_API_KEY` — except that `OPENAI_API_KEY`, a
+cloud credential, is never sent to an address on this machine, where whatever
+listens on the port would receive it. If `apiKeyEnv` is explicitly named and
+unset, elmee does not fall back to another provider's ambient key.
 `elmee --list-models` prints resolvable specs: models declared in
 `models.json` plus matching models from providers with discovery enabled.
 Those endpoints are asked at once and each has three seconds to answer. No model

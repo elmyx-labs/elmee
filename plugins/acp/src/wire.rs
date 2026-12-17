@@ -151,7 +151,14 @@ impl Client {
         let Some(id) = id.as_str().and_then(|id| id.strip_prefix(REQUEST_PREFIX)) else { return };
         let Ok(id) = id.parse::<u64>() else { return };
         if let Some(waiter) = self.pending.borrow_mut().remove(&id) {
-            let _ = waiter.send(message.get("result").cloned().unwrap_or(Value::Null));
+            let reply = if let Some(result) = message.get("result") {
+                result.clone()
+            } else if let Some(error) = message.get("error") {
+                json!({ "error": error })
+            } else {
+                Value::Null
+            };
+            let _ = waiter.send(reply);
         }
     }
 }

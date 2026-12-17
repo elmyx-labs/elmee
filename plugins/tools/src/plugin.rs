@@ -37,11 +37,12 @@ pub struct WorkspacePlugin {
 impl WorkspacePlugin {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
         let cwd = cwd.into();
+        let cwd = cwd.canonicalize().unwrap_or(cwd);
         Self { cwd, roots: Vec::new() }
     }
 
     pub fn with_roots(mut self, roots: Vec<PathBuf>) -> Self {
-        self.roots = roots;
+        self.roots = roots.into_iter().map(|root| root.canonicalize().unwrap_or(root)).collect();
         self
     }
 }

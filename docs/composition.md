@@ -63,7 +63,7 @@ external discovery remain visibly separate from declaration.
 
 1. reject a duplicate plugin ID;
 2. execute `declare` against an isolated registrar;
-3. snapshot and validate local handler schemas and commands;
+3. snapshot and validate local handler schemas;
 4. compare the complete contribution with existing global names;
 5. merge all roles as one unit;
 6. sort every order-sensitive collection by stable semantic keys.
@@ -142,18 +142,16 @@ agent-specific assumptions.
 
 ## Role 2: handlers
 
-A handler owns a set of model-tool definitions and may also own runtime slash
-commands. The registry snapshots both namespaces at installation so dispatch
-does not depend on later dynamic answers from `definitions()` or `commands()`.
+A handler owns a set of model-tool definitions. The registry snapshots its
+namespace at installation so dispatch does not depend on later dynamic answers
+from `definitions()`.
 
 The handler contract covers the lifecycle of one owned operation:
 
 - `definitions` declares model schemas;
 - `execute` returns a complete `ToolOutcome`;
 - `prepare` may overlap reversible work for an authorized batch;
-- `commands` and `command` expose plugin-owned runtime commands;
-- `completion_claim` and `accept_completion` support a plugin-owned objective;
-- `report` exposes concise diagnostics;
+- `report` exposes concise diagnostics.
 
 Most handlers implement only the methods relevant to their operation. Do not
 add another default method for a feature unless the information belongs to the
@@ -240,7 +238,7 @@ read, middleware dispatched and handlers executed.
 - typed service owners;
 - the kernel's cardinality requirements;
 - middleware order and phase;
-- tools, commands and owners, with loop-answered kernel tools attributed to
+- tools and owners, with loop-answered kernel tools attributed to
   `core-agent` — an id no plugin may claim.
 
 `Agent::composition` exposes the agent graph. Manifests use display type names
@@ -256,12 +254,11 @@ Every change to the framework or a stock composition should preserve:
 1. **Permutation:** reordering independent declarations yields the same
    manifest.
 2. **Atomicity:** a rejected declaration leaves no contribution behind.
-3. **Uniqueness:** duplicate plugin, tool and command names fail.
+3. **Uniqueness:** duplicate plugin and tool names fail.
 4. **Cardinality:** a missing or ambiguous service the kernel requires fails
    before runtime.
 5. **Filtering:** all namespaces, including dynamic ones, obey one allowlist.
-6. **Reload atomicity:** any candidate failure preserves every live handler.
-7. **Inert explanation:** manifest commands start no session or MCP process.
+6. **Inert explanation:** manifest commands start no session or MCP process.
 
 These laws are more durable than a preferred count of traits or crates. They
 describe observable behavior that future extensions must not weaken.

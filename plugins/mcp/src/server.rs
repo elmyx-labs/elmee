@@ -394,10 +394,20 @@ fn spawn(
         if command.contains('/') { cwd.join(command).into_os_string() } else { command.into() };
     let mut command = Command::new(program);
     elmee_plugin_process::env::apply(command.as_std_mut());
+    // Strip credential-shaped variables inherited from the terminal (or overlay)
+    // before applying the server's declared `env`, so a server only receives the
+    // secrets its configuration explicitly hands it.
+    for (name, _) in std::env::vars() {
+        if looks_like_credential(&name) {
+            command.env_remove(&name);
+        }
+    }
+    for (name, _) in elmee_plugin_process::env::overlay() {
+        if looks_like_credential(&name) {
+            command.env_remove(&name);
+        }
+    }
     command.envs(config.env.iter().map(|(name, value)| (name.clone(), expand(value))));
-    // Declared environment is applied after the strip, so a server that
-    // genuinely needs a token gets the one its config names rather than
-    // whatever happened to be in the terminal.
     let mut child = command
         .args(&config.args)
         .current_dir(cwd)
@@ -431,6 +441,13 @@ pub(super) fn http(url: &str, config: &ServerConfig) -> Result<Transport> {
     })
 }
 
+fn looks_like_credential(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH", "COOKIE", "PRIVATE"]
+        .iter()
+        .any(|needle| upper.contains(needle))
+}
+
 /// `${VAR}` from the environment elmee itself was given.
 ///
 /// This is what makes the credential strip usable rather than merely
@@ -443,7 +460,7 @@ pub(super) fn expand(value: &str) -> String {
         expanded.push_str(&rest[..at]);
         let Some(end) = rest[at..].find('}') else { break };
         let name = &rest[at + 2..at + end];
-        expanded.push_str(&std::env::var(name).unwrap_or_default());
+        expanded.push_str(&elmee_plugin_process::env::get(name).unwrap_or_default());
         rest = &rest[at + end + 1..];
     }
     expanded.push_str(rest);
@@ -469,19 +486,22 @@ async fn read_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<
 }
 
 /// Take the reply to `id` out of an event stream, ignoring what is not it.
+/// Frames are split on raw bytes before UTF-8 decoding so a multibyte
+/// character split across HTTP chunks is never corrupted, and the earliest
+/// `\n\n` or `\r\n\r\n` boundary wins so CRLF events never merge.
 async fn read_events(mut response: reqwest::Response, id: &Value) -> Result<Value> {
-    let mut buffer = String::new();
+    let mut buffer = Vec::new();
     loop {
         let Some(chunk) = response.chunk().await.or_http()? else {
             return Err(Error::Provider("MCP event stream ended before it answered".into()));
         };
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-        if buffer.len() > MAX_MCP_FRAME {
+        if buffer.len() + chunk.len() > MAX_MCP_FRAME {
             return Err(Error::Provider(format!("MCP event stream sent more than {MAX_MCP_FRAME} bytes")));
         }
-        while let Some(end) = buffer.find("\n\n").or_else(|| buffer.find("\r\n\r\n")) {
-            let event = buffer[..end].to_owned();
-            buffer.drain(..end + if buffer[end..].starts_with("\r\n") { 4 } else { 2 });
+        buffer.extend_from_slice(&chunk);
+        while let Some((end, delimiter)) = next_sse_boundary(&buffer) {
+            let event = String::from_utf8_lossy(&buffer[..end]).into_owned();
+            buffer.drain(..end + delimiter);
             let data: String = event
                 .lines()
                 .filter_map(|line| line.strip_prefix("data:").map(str::trim_start))
@@ -495,6 +515,15 @@ async fn read_events(mut response: reqwest::Response, id: &Value) -> Result<Valu
                 return Ok(message);
             }
         }
+    }
+}
+
+fn next_sse_boundary(bytes: &[u8]) -> Option<(usize, usize)> {
+    let lf = bytes.windows(2).position(|window| window == b"\n\n").map(|at| (at, 2));
+    let crlf = bytes.windows(4).position(|window| window == b"\r\n\r\n").map(|at| (at, 4));
+    match (lf, crlf) {
+        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+        (a, b) => a.or(b),
     }
 }
 
