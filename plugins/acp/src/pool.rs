@@ -53,29 +53,45 @@ impl Session {
     /// selectors from. Modes are deliberately absent: the model and its
     /// reasoning depth are actual request parameters, not behavior presets.
     pub(super) fn config_options(&self) -> Value {
-        let mut ids: Vec<&str> = self.models.iter().map(String::as_str).collect();
-        if !ids.contains(&self.model.as_str()) {
-            ids.insert(0, &self.model);
-        }
-        json!([{
-            "id": "model",
-            "name": "Model",
-            "category": "model",
-            "type": "select",
-            "currentValue": self.model,
-            "options": ids.iter().map(|id| json!({ "value": id, "name": id })).collect::<Vec<_>>(),
-        }, {
-            "id": "reasoning_effort",
-            "name": "Reasoning effort",
-            "category": "thought_level",
-            "type": "select",
-            "currentValue": self.reasoning_effort,
-            "options": std::iter::once("auto")
-                .chain(elmee_core::provider::ReasoningEffort::VALUES)
-                .map(|value| json!({ "value": value, "name": value }))
-                .collect::<Vec<_>>(),
-        }])
+        config_options_for(&self.model, &self.models, &self.reasoning_effort)
     }
+}
+
+pub(super) fn config_options_for(model: &str, models: &[String], reasoning_effort: &str) -> Value {
+    let mut ids: Vec<&str> = models.iter().map(String::as_str).collect();
+    if !model.is_empty() && !ids.contains(&model) {
+        ids.insert(0, model);
+    }
+    json!([{
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "currentValue": model,
+        "options": ids.iter().map(|id| json!({ "value": id, "name": id })).collect::<Vec<_>>(),
+    }, {
+        "id": "reasoning_effort",
+        "name": "Reasoning effort",
+        "category": "thought_level",
+        "type": "select",
+        "currentValue": reasoning_effort,
+        "options": std::iter::once("auto")
+            .chain(elmee_core::provider::ReasoningEffort::VALUES)
+            .map(|value| json!({ "value": value, "name": value }))
+            .collect::<Vec<_>>(),
+    }])
+}
+
+/// Config options a client can render before creating or resuming a session.
+pub(super) fn default_config_options(cwd: &Path) -> Value {
+    let models = elmee_host::session::known_models(cwd);
+    let model = elmee_host::last_model()
+        .filter(|spec| !spec.is_empty())
+        .or_else(|| models.first().cloned())
+        .unwrap_or_default();
+    let reasoning_effort = elmee_host::reasoning_effort(&model)
+        .map_or_else(|| "auto".to_owned(), |effort| effort.as_str().to_owned());
+    config_options_for(&model, &models, &reasoning_effort)
 }
 
 pub(super) type Sessions = Rc<RefCell<HashMap<String, Session>>>;

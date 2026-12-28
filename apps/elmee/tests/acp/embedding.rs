@@ -43,6 +43,7 @@ fn everything_the_handshake_declares_is_answered() {
     for capability in declared("/sessionCapabilities") {
         requests.push(match capability.as_str() {
             "list" => ("session/list", json!({ "cwd": work })),
+            "options" => ("session/options", json!({ "cwd": work })),
             "status" => ("session/status", json!({ "sessionId": session })),
             "title" => ("session/set_title", json!({ "sessionId": session, "title": "named" })),
             "fork" => ("session/fork", json!({ "sessionId": session, "cwd": work, "mcpServers": [] })),
@@ -184,6 +185,32 @@ fn a_client_can_ask_who_is_signed_in() {
     let (someone, _) = client.call("auth/status", json!({}));
     assert_eq!(someone["result"]["state"], "authenticated", "{someone}");
     assert_eq!(someone["result"]["accounts"][0]["label"], "dev@example.com");
+
+    // Signing out forgets the stored account and pushes an auth/status_update
+    // notification validated against the vendored ACP schema.
+    let (out, _) = client.call("logout", json!({}));
+    assert!(out.get("result").is_some(), "{out}");
+    let update = client.read();
+    assert_eq!(update["method"], "auth/status_update", "{update}");
+    assert_eq!(update["params"]["state"], "unknown", "{update}");
+}
+
+/// Clients can ask for the available model and reasoning config options before
+/// creating or resuming a session.
+#[test]
+fn a_client_can_inspect_session_options_before_opening_a_session() {
+    let (home, work) = scratch("session-options");
+    let mut client = Client::start(&home, &work, &stub_provider("ok"), &["--no-session"]);
+    client.hello();
+    let (reply, _) = client.call("session/options", json!({ "cwd": work }));
+    let options = reply["result"]["configOptions"].as_array().expect("configOptions array");
+    assert!(options.iter().any(|item| item["id"] == "model" && item["category"] == "model"), "{reply}");
+    assert!(
+        options.iter().any(|item| item["id"] == "reasoning_effort" && item["category"] == "thought_level"),
+        "{reply}"
+    );
+    let (bad, _) = client.call("session/options", json!({ "cwd": "relative/path" }));
+    assert!(bad.get("error").is_some(), "relative cwd must be rejected: {bad}");
 }
 
 /// The conversation is a tree, and a client can walk it: go back to before a

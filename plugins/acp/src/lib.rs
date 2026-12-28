@@ -167,6 +167,9 @@ struct Connection {
     /// Set once the client has said hello. Every session method is refused
     /// before that, because the client's capabilities decide what is allowed.
     initialized: bool,
+    /// Last authentication status sent on this connection, so `auth/status_update`
+    /// only fires when the status actually changes.
+    last_auth: Rc<RefCell<Option<Value>>>,
 }
 impl Connection {
     fn session_id(&mut self) -> String {
@@ -197,6 +200,7 @@ async fn serve(acp: &Acp, cwd: PathBuf) -> Result<i32> {
         jobs: Rc::default(),
         cleanup: Rc::default(),
         initialized: false,
+        last_auth: Rc::default(),
         cancellations: Rc::default(),
     };
     let mut spare: Option<Prewarm> = None;
@@ -349,37 +353,45 @@ async fn dispatch(
                 // not a reason for the editor to decide it failed to connect.
                 None => answer(server, json!({})),
                 Some(sign_in) => {
-                    let (out, id) = (server.client.out.clone(), id.clone());
+                    let (client, last_auth, id) =
+                        (server.client.clone(), server.last_auth.clone(), id.clone());
+                    let before = auth_status(Some(sign_in.as_ref()));
+                    if last_auth.borrow().is_none() {
+                        *last_auth.borrow_mut() = Some(before);
+                    }
                     server.jobs.borrow_mut().spawn_local(async move {
                         let outcome = (sign_in.run)().await;
                         if let Some(id) = id {
-                            let _ = out.send(match outcome {
+                            let _ = client.out.send(match &outcome {
                                 Ok(()) => ok(id, json!({})),
                                 Err(reason) => failed(id, INTERNAL_ERROR, reason),
                             });
+                        }
+                        if outcome.is_ok() {
+                            notify_auth_change(&client, &last_auth, auth_status(Some(sign_in.as_ref())));
                         }
                     });
                 }
             }
         }
         "logout" | "auth/logout" => {
+            let before = auth_status(acp.sign_in.as_deref());
+            if server.last_auth.borrow().is_none() {
+                *server.last_auth.borrow_mut() = Some(before);
+            }
             if let Some(sign_in) = &acp.sign_in {
                 (sign_in.forget)();
             }
             answer(server, json!({}));
+            notify_auth_change(&server.client, &server.last_auth, auth_status(acp.sign_in.as_deref()));
         }
         // Signed in is a fact; signed out is not one, because whether an
         // account is needed at all depends on the model a session runs on.
-        "auth/status" => answer(
-            server,
-            match acp.sign_in.as_ref().map(|sign_in| (sign_in.account)()) {
-                None => json!({ "state": "not_required" }),
-                Some(None) => json!({ "state": "unknown" }),
-                Some(Some(label)) => {
-                    json!({ "state": "authenticated", "accounts": [{ "label": label, "active": true }] })
-                }
-            },
-        ),
+        "auth/status" => {
+            let status = auth_status(acp.sign_in.as_deref());
+            *server.last_auth.borrow_mut() = Some(status.clone());
+            answer(server, status);
+        }
         "$/cancel_request" => {
             if let Some(cancel) = params
                 .get("requestId")
@@ -704,6 +716,16 @@ async fn dispatch(
             answer(server, history(&driver));
         }
         "_session/rewind" => rewind(server, id, &params),
+        "session/options" => {
+            let cwd = match field("cwd") {
+                Some(path) if Path::new(path).is_absolute() => resolved(path),
+                Some(_) => {
+                    return answer(server, error(INVALID_PARAMS, "session/options cwd must be absolute"));
+                }
+                None => started_in.to_path_buf(),
+            };
+            answer(server, json!({ "configOptions": default_config_options(&cwd) }));
+        }
         "session/list" => {
             answer(
                 server,
@@ -807,7 +829,7 @@ fn initialize(params: &Value, sign_in: Option<&SignIn>) -> Value {
             "mcpCapabilities": { "http": true, "sse": false, "acp": true },
             "sessionCapabilities": {
                 "close": {}, "list": {}, "delete": {}, "resume": {}, "fork": {}, "title": {}, "status": {},
-                "additionalDirectories": {}, "subagents": {},
+                "options": {}, "additionalDirectories": {}, "subagents": {},
                 "systemPrompt": { "mode": { "override": {} } },
             },
             "auth": if sign_in.is_some() { json!({ "status": {}, "logout": {} }) } else { json!({ "status": {} }) },
@@ -817,6 +839,24 @@ fn initialize(params: &Value, sign_in: Option<&SignIn>) -> Value {
             // is a config option.
         },
     })
+}
+
+fn auth_status(sign_in: Option<&SignIn>) -> Value {
+    match sign_in.map(|sign_in| (sign_in.account)()) {
+        None => json!({ "state": "not_required" }),
+        Some(None) => json!({ "state": "unknown" }),
+        Some(Some(label)) => {
+            json!({ "state": "authenticated", "accounts": [{ "label": label, "active": true }] })
+        }
+    }
+}
+
+fn notify_auth_change(client: &Client, last_auth: &Rc<RefCell<Option<Value>>>, status: Value) {
+    let changed = last_auth.borrow().as_ref() != Some(&status);
+    if changed {
+        *last_auth.borrow_mut() = Some(status.clone());
+        client.notify("auth/status_update", status);
+    }
 }
 
 #[cfg(test)]

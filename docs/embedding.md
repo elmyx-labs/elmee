@@ -84,6 +84,7 @@ What the handshake declares, and what each one is for:
 | Declared | Request | What it gives the application |
 |---|---|---|
 | `list` | `session/list` | The conversations kept for a directory, by title, newest first. |
+| `options` | `session/options` | The model and reasoning config options before opening a session. |
 | `resume` | `session/resume`, `session/load` | A kept conversation taken up again, with or without the replay. |
 | `fork` | `session/fork` | An independent copy of an idle conversation. |
 | `close` | `session/close` | The agent, its MCP servers and its children released, and every command it started that is still running ended — as they all are when the client closes stdin or the process is sent SIGINT or SIGTERM. |
@@ -93,7 +94,7 @@ What the handshake declares, and what each one is for:
 | `systemPrompt` | `session/new`, `load`, `resume`, `fork` | Instructions for one session: `append` to the agent's own, or `override` them. |
 | `additionalDirectories` | the same four | More workspace roots than the one the session is in. |
 | `subagents` | `subagent_update` | Each child as a session of its own on the same connection. |
-| `auth.status` | `auth/status` | Who is signed in, before the client decides what to offer. |
+| `auth.status` | `auth/status`, `auth/status_update` | Who is signed in, before the client decides what to offer, plus push updates when sign-in state changes. |
 | `auth.logout` | `logout` (`auth/logout`) | The stored account forgotten (sign-in accepts `authenticate` or `auth/login`). |
 | `steering` | `_session/steering` | A correction for the turn that is running. |
 | `rewind` | `_session/history`, `_session/rewind`, `_session/checkout` | The conversation as a tree the client can walk. |
