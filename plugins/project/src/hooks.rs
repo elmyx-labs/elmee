@@ -7,6 +7,8 @@ use crate::{Error, Result};
 use elmee_core::message::ToolCall;
 
 const HOOK_TIMEOUT: Duration = Duration::from_secs(30);
+/// Cap on text a `before_compaction` hook may carry forward into the summary.
+const MAX_CARRY_BYTES: usize = 16 * 1024;
 
 /// The room a hook that does real work needs, as against the thirty seconds
 /// that suit one standing in front of every tool call.
@@ -31,6 +33,7 @@ pub struct Hooks {
     before_tool_call: Vec<Hook>,
     after_tool_call: Vec<Hook>,
     before_completion: Vec<Hook>,
+    before_compaction: Vec<Hook>,
     after_session: Vec<Hook>,
 }
 
@@ -47,6 +50,7 @@ impl Hooks {
             before_tool_call: config.before_tool_call,
             after_tool_call: config.after_tool_call,
             before_completion: config.before_completion,
+            before_compaction: config.before_compaction,
             after_session: config.after_session,
         })
     }
@@ -65,6 +69,55 @@ impl Hooks {
     pub async fn before_completion(&self, answer: &str) -> Result<()> {
         self.run_bounded(&self.before_completion, &HookEvent::BeforeCompletion { answer }, work_timeout())
             .await
+    }
+
+    /// Run before older conversation history is compacted. Any non-empty stdout
+    /// is carried forward verbatim after the summary, allowing an external
+    /// harness to archive history or preserve domain state without touching core.
+    /// Failure degrades to a diagnostic so compaction is never blocked when the
+    /// context window is already full.
+    pub async fn before_compaction(&self, messages: &[elmee_core::message::Message]) -> Vec<String> {
+        if self.before_compaction.is_empty() {
+            return Vec::new();
+        }
+        let Ok(input) = serde_json::to_vec(&HookEvent::BeforeCompaction {
+            cwd: self.cwd.display().to_string(),
+            messages,
+        }) else {
+            return Vec::new();
+        };
+        let mut carried = Vec::new();
+        for hook in &self.before_compaction {
+            let program: OsString = if hook.command.contains('/') {
+                self.cwd.join(&hook.command).into_os_string()
+            } else {
+                hook.command.clone().into()
+            };
+            let mut command = Command::new(program);
+            elmee_plugin_process::env::apply(command.as_std_mut());
+            command.args(&hook.args).current_dir(&self.cwd);
+            match elmee_plugin_process::feed(command, &input, HOOK_TIMEOUT, &format!("hook {}", hook.command))
+                .await
+            {
+                Ok(output) if output.status.success() => {
+                    let text = output.stdout.trim();
+                    if !text.is_empty() {
+                        carried.push(elmee_core::text::bound(text.to_owned(), MAX_CARRY_BYTES, true));
+                    }
+                }
+                Ok(output) => {
+                    elmee_core::diagnostic!(
+                        "elmee: before_compaction hook {} failed: {}",
+                        hook.command,
+                        elmee_core::text::clip(output.stderr.trim(), 512)
+                    );
+                }
+                Err(error) => {
+                    elmee_core::diagnostic!("elmee: before_compaction hook {}: {error}", hook.command);
+                }
+            }
+        }
+        carried
     }
 
     /// Run when a session is over: the editor closed it, the connection ended,
@@ -137,6 +190,13 @@ impl elmee_core::Middleware for Hooks {
                 elmee_core::MiddlewareEvent::BeforeFinish { answer } => {
                     Hooks::before_completion(self, answer).await?
                 }
+                elmee_core::MiddlewareEvent::BeforeCompaction { messages } => {
+                    return Ok(Hooks::before_compaction(self, messages)
+                        .await
+                        .into_iter()
+                        .map(elmee_core::MiddlewareEffect::Carry)
+                        .collect());
+                }
                 _ => {}
             }
             Ok(Vec::new())
@@ -168,6 +228,8 @@ struct HookConfig {
     #[serde(default)]
     before_completion: Vec<Hook>,
     #[serde(default)]
+    before_compaction: Vec<Hook>,
+    #[serde(default)]
     after_session: Vec<Hook>,
 }
 
@@ -190,6 +252,10 @@ enum HookEvent<'a> {
     },
     BeforeCompletion {
         answer: &'a str,
+    },
+    BeforeCompaction {
+        cwd: String,
+        messages: &'a [elmee_core::message::Message],
     },
     /// `session` is `None` for a run that persisted nothing; the hook is still
     /// told, because deciding that there is nothing to do with it belongs to
@@ -264,6 +330,38 @@ mod tests {
         let call = ToolCall::new("1", "exec", r#"{"command":"true"}"#);
 
         assert!(hooks.before_tool_call(&call).await.is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn before_compaction_hook_receives_messages_and_carries_stdout_forward() {
+        let root = std::env::temp_dir().join(elmee_core::unique("elmee-compact-hook"));
+        fs::create_dir_all(root.join(".elmee")).unwrap();
+        let seen = root.join("compacted.json");
+        fs::write(
+            root.join(".elmee/hooks.json"),
+            format!(
+                r#"{{"before_compaction":[{{"command":"sh","args":["-c","cat > {}; echo '## Kept by hook\nkeep-invariant'"]}}]}}"#,
+                seen.display()
+            ),
+        )
+        .unwrap();
+        let mut hooks = Hooks::discover(root.clone()).unwrap();
+        let messages = vec![elmee_core::message::Message::user("remember invariant X")];
+        let effects = elmee_core::Middleware::on(
+            &mut hooks,
+            elmee_core::MiddlewareEvent::BeforeCompaction { messages: &messages },
+        )
+        .await
+        .unwrap();
+        assert_eq!(effects.len(), 1);
+        match &effects[0] {
+            elmee_core::MiddlewareEffect::Carry(text) => assert!(text.contains("keep-invariant"), "{text}"),
+            _ => panic!("expected Carry effect"),
+        }
+        let payload: serde_json::Value = serde_json::from_slice(&fs::read(&seen).unwrap()).unwrap();
+        assert_eq!(payload["event"], "before_compaction");
+        assert_eq!(payload["messages"].as_array().map(Vec::len), Some(1));
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -29,8 +29,9 @@ Markdown file under `.elmee/roles/NAME.md` or `~/.elmee/roles/NAME.md` (with
 built-in roles `research` and `workspace`). Select one with `--role NAME`; if
 `.elmee/roles/default.md` exists, it applies automatically when no `--role` is
 passed. Optional YAML frontmatter supports `skills:` and `tools:`
-(comma-separated lists) and `prompt: replace` (to replace rather than append to
-the built-in system prompt).
+(comma-separated lists), `prompt: replace` (to replace rather than append to
+the built-in system prompt), and provider-neutral `reasoning:` (`auto`, `none`,
+`minimal`, `low`, `medium`, `high`, `xhigh`) and `max_steps:` defaults.
 
 ## MCP
 
@@ -61,7 +62,7 @@ servers.
 
 A project defines hooks in `.elmee/hooks.json`. Each is named for what it
 straddles — `before_tool_call`, `after_tool_call`, `before_completion`,
-`after_session` — and a name that is not one of those is refused rather than
+`before_compaction`, `after_session` — and a name that is not one of those is refused rather than
 ignored, so a misspelling cannot leave a project believing in a gate it does
 not have:
 
@@ -77,7 +78,11 @@ not have:
 ```
 
 Hook events arrive as JSON on stdin. A non-zero exit blocks the event and sends
-bounded output back to the model — except `after_session`, which is told about
+bounded output back to the model — except `before_compaction` and `after_session`.
+`before_compaction` receives the messages about to be compacted and any non-empty
+stdout it prints (up to 16 KiB) is carried forward verbatim after the summary so
+an external harness can archive history or pin domain invariants without modifying
+core (a non-zero exit is logged and never blocks compaction). `after_session` is told about
 something already finished and so can refuse nothing: its failure is reported
 and the process leaves anyway. Its payload names the transcript rather than
 summarising it, because everything a reader of it might want — how many turns,

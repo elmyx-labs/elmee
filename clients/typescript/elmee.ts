@@ -1,11 +1,11 @@
 /**
- * Drive elmee from TypeScript over the Agent Client Protocol.
+ * Drive elmee or build a custom agent harness from TypeScript over ACP.
  *
- * One process serves every session, so open as many as the application needs.
- * Node's standard library only; copy this file into a project.
+ * One 5 MB native process serves every session, so open as many as your
+ * application needs. Node's standard library only; copy this file into any project.
  *
  *     const agent = await Elmee.start();
- *     const session = await agent.session("/path/to/project");
+ *     const session = await agent.session("/path/to/project", { systemPromptText: "Be brief." });
  *     for await (const update of session.stream("what does this project do?")) {
  *       if (update.sessionUpdate === "agent_message_chunk") process.stdout.write(update.content.text);
  *     }
@@ -24,7 +24,7 @@ export type Update = { sessionUpdate: string; sessionId: string; [field: string]
 export type Tool = { description: string; inputSchema: object; call: (args: any) => unknown };
 export type Options = {
   binary?: string;
-  /** Passed to the binary: `["-m", "ollama/qwen3"]`. */
+  /** Passed to the binary: `["-m", "ollama/qwen3", "--role", "triage"]`. */
   args?: string[];
   /** The client capabilities to declare. */
   capabilities?: object;
@@ -33,6 +33,17 @@ export type Options = {
   onRequest?: (method: string, params: any) => unknown;
   /** Updates no stream is listening for: a child session's, or one between turns. */
   onUpdate?: (update: Update) => void;
+  /** Connection-level notifications such as `auth/status_update`. */
+  onNotification?: (method: string, params: any) => void;
+};
+
+export type SessionOptions = {
+  mcpServers?: object[];
+  /** Ergonomic shorthand for `systemPrompt` (`append` unless `replacePrompt` is true). */
+  systemPromptText?: string;
+  replacePrompt?: boolean;
+  additionalDirs?: string[];
+  [option: string]: unknown;
 };
 
 export class ElmeeError extends Error {
@@ -81,14 +92,36 @@ export class Elmee {
     return agent;
   }
 
-  /** Open a session. Options are the protocol's own: `systemPrompt`, `additionalDirectories`, `mcpServers`. */
-  async session(cwd: string, options: { mcpServers?: object[]; [option: string]: unknown } = {}): Promise<Session> {
-    const servers = [...(options.mcpServers ?? [])];
+  /** Inspect available `configOptions` (models, reasoning) before opening a session. */
+  async sessionOptions(cwd?: string): Promise<any[]> {
+    const reply = await this.call("session/options", cwd ? { cwd } : {});
+    return reply.configOptions ?? [];
+  }
+
+  /** Ask who is currently signed in. */
+  authStatus(): Promise<any> {
+    return this.call("auth/status", {});
+  }
+
+  /** Open a session in `cwd`. */
+  async session(cwd: string, options: SessionOptions = {}): Promise<Session> {
+    const { mcpServers, systemPromptText, replacePrompt, additionalDirs, ...rest } = options;
+    const servers = [...(mcpServers ?? [])];
     if (this.options.tools && Object.keys(this.options.tools).length > 0) {
       servers.push({ type: "acp", name: "host", serverId: "host" });
     }
-    const opened = await this.call("session/new", { cwd, ...options, mcpServers: servers });
-    return new Session(this, opened.sessionId);
+    const payload: Record<string, unknown> = { cwd, ...rest, mcpServers: servers };
+    if (systemPromptText !== undefined && payload.systemPrompt === undefined) {
+      payload.systemPrompt = {
+        mode: replacePrompt ? "override" : "append",
+        content: [{ type: "text", text: systemPromptText }],
+      };
+    }
+    if (additionalDirs !== undefined && payload.additionalDirectories === undefined) {
+      payload.additionalDirectories = additionalDirs;
+    }
+    const opened = await this.call("session/new", payload);
+    return new Session(this, opened.sessionId, opened.configOptions ?? []);
   }
 
   /** One request, answered. */
@@ -96,6 +129,11 @@ export class Elmee {
     const id = this.next++;
     this.send({ id, method, params });
     return new Promise((resolve, reject) => this.waiting.set(id, { resolve, reject }));
+  }
+
+  /** One-way JSON-RPC notification (such as `session/cancel`). */
+  notify(method: string, params: object = {}): void {
+    this.send({ method, params });
   }
 
   close(): void {
@@ -115,6 +153,8 @@ export class Elmee {
       } catch (error) {
         this.send({ id: message.id, error: { code: -32603, message: String(error) } });
       }
+    } else if (message.method) {
+      this.options.onNotification?.(message.method, message.params ?? {});
     } else if (this.waiting.has(message.id)) {
       const { resolve, reject } = this.waiting.get(message.id)!;
       this.waiting.delete(message.id);
@@ -133,7 +173,7 @@ export class Elmee {
     if (params.method === "tools/call" && tools[asked.name]) {
       // A tool that throws is told to the model, which decides what to do next.
       const [text, isError] = await Promise.resolve(tools[asked.name].call(asked.arguments ?? {})).then(
-        (value) => [String(value), false],
+        (value) => [typeof value === "object" && value !== null ? JSON.stringify(value) : String(value), false],
         (error) => [String(error), true],
       );
       return { result: { content: [{ type: "text", text }], isError } };
@@ -149,10 +189,12 @@ export class Elmee {
 export class Session {
   agent: Elmee;
   id: string;
+  configOptions: any[];
 
-  constructor(agent: Elmee, id: string) {
+  constructor(agent: Elmee, id: string, configOptions: any[] = []) {
     this.agent = agent;
     this.id = id;
+    this.configOptions = configOptions;
   }
 
   /** Ask, and yield each update of the turn as it arrives. Returns why the turn stopped. */
@@ -185,7 +227,52 @@ export class Session {
     return said;
   }
 
-  /** Any other request about this session: `session/set_title`, `_session/history`, `_session/rewind`, `session/close`. */
+  /** Queue mid-turn steering without cancelling the active turn. */
+  steer(text: string, idleBehavior: "promptRequired" | "startTurn" = "promptRequired"): Promise<any> {
+    return this.call("_session/steering", {
+      prompt: [{ type: "text", text }],
+      _meta: { steering: { idleBehavior } },
+    });
+  }
+
+  /** Cancel the active turn on this session. */
+  cancel(): void {
+    this.agent.notify("session/cancel", { sessionId: this.id });
+  }
+
+  setModel(model: string): Promise<any> {
+    return this.call("session/set_config_option", { configId: "model", value: model });
+  }
+
+  setReasoning(effort: string): Promise<any> {
+    return this.call("session/set_config_option", { configId: "reasoning_effort", value: effort });
+  }
+
+  setTitle(title: string): Promise<any> {
+    return this.call("session/set_title", { title });
+  }
+
+  history(): Promise<any> {
+    return this.call("_session/history");
+  }
+
+  rewind(promptId: string, restore: "everything" | "conversation" | "files" = "everything"): Promise<any> {
+    return this.call("_session/rewind", { promptId, restore });
+  }
+
+  checkout(leaf: string): Promise<any> {
+    return this.call("_session/checkout", { leaf });
+  }
+
+  close(): Promise<any> {
+    return this.call("session/close");
+  }
+
+  delete(): Promise<any> {
+    return this.call("session/delete");
+  }
+
+  /** Any other request about this session. */
   call(method: string, params: object = {}): Promise<any> {
     return this.agent.call(method, { sessionId: this.id, ...params });
   }

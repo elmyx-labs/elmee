@@ -106,6 +106,12 @@ fn flags(cwd: &Path, name: &str) -> Result<Vec<String>> {
         match key.trim() {
             "skills" => flags.extend(["--skills".to_owned(), list(&value)]),
             "tools" => flags.extend(["--tools".to_owned(), list(&value)]),
+            "reasoning" | "reasoning_effort" if !value.is_empty() => {
+                flags.extend(["--reasoning-effort".to_owned(), value]);
+            }
+            "max_steps" if !value.is_empty() => {
+                flags.extend(["--max-steps".to_owned(), value]);
+            }
             "prompt" => replace = value == "replace",
             // `description` is for whoever reads the file, and an unknown key
             // is a typo the role's author will see in the diff. Neither is
@@ -252,6 +258,31 @@ mod tests {
             typed(&["--role", "reviewer"]),
             ["--skills", "review"],
             "a named role is the whole answer"
+        );
+        let _ = std::fs::remove_dir_all(cwd);
+    }
+
+    #[test]
+    fn a_role_may_set_provider_neutral_reasoning_and_max_steps() {
+        let cwd = scratch("profile");
+        std::fs::write(
+            cwd.join(".elmee/roles/triage.md"),
+            "---\ntools: exec\nreasoning: low\nmax_steps: 25\n---\nTriage fast.\n",
+        )
+        .unwrap();
+        let flags = expand(&cwd, ["--role", "triage"].map(str::to_owned).to_vec()).unwrap();
+        assert_eq!(
+            flags,
+            [
+                "--tools",
+                "exec",
+                "--reasoning-effort",
+                "low",
+                "--max-steps",
+                "25",
+                "--append-system-prompt",
+                "Triage fast.",
+            ]
         );
         let _ = std::fs::remove_dir_all(cwd);
     }

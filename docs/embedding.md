@@ -143,8 +143,12 @@ elmee does not emit structured `plan` updates.
 
 `clients/python/elmee.py` and `clients/typescript/elmee.ts` are the whole of
 this from an application's side, each one file with no dependencies: start the
-process, open sessions, stream a turn, and hand the model functions of your
-own as tools. Both are run against the binary in the test suite.
+process, inspect `options()` / `auth_status()`, open sessions with custom
+`system_prompt` and `additional_dirs`, stream turns, steer mid-turn, rewind or
+checkout branches, listen for unprompted wake events, and hand the model
+functions of your own as tools. Both are run against the binary in the test
+suite, and `examples/harness.py` shows a complete custom domain harness built on
+top.
 
 ```python
 from elmee import Elmee
