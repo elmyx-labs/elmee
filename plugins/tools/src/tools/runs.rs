@@ -27,7 +27,7 @@
 
 use std::{
     fs,
-    io::{Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -41,7 +41,7 @@ use elmee_core::BackgroundEvent;
 
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt},
     process::Command,
     sync::{mpsc, oneshot},
 };
@@ -334,13 +334,12 @@ async fn start_in(
         std::process::id(),
         SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
-    let log = tokio::fs::OpenOptions::new()
+    let log = fs::OpenOptions::new()
         .create(true)
         .truncate(true)
         .read(true)
         .write(true)
-        .open(log_path_in(base, &id))
-        .await?;
+        .open(log_path_in(base, &id))?;
     let mut process = Command::new(elmee_plugin_process::shell());
     elmee_plugin_process::env::apply(process.as_std_mut());
     process
@@ -617,8 +616,12 @@ impl Watcher {
 
 /// A rotating tail on disk: output remains visible while the process runs,
 /// but repeated output can never grow the state directory without limit.
+///
+/// Uses synchronous `std::fs::File` writes directly into the OS page cache so
+/// every chunk is immediately visible to `peek()`, `tail`, and `take_output()`
+/// without `tokio::fs::File`'s deferred write race or extra blocking-pool hops.
 async fn spool(
-    mut log: tokio::fs::File,
+    mut log: fs::File,
     mut receiver: mpsc::Receiver<Vec<u8>>,
     mut watcher: Option<Watcher>,
 ) -> std::io::Result<()> {
@@ -630,16 +633,16 @@ async fn spool(
         if length + chunk.len() as u64 > MAX_RUN_LOG {
             let keep = MAX_RUN_LOG / 2;
             let start = length.saturating_sub(keep);
-            log.seek(SeekFrom::Start(start)).await?;
+            log.seek(SeekFrom::Start(start))?;
             let mut tail = Vec::with_capacity(keep as usize);
-            (&mut log).take(keep).read_to_end(&mut tail).await?;
-            log.seek(SeekFrom::Start(0)).await?;
-            log.set_len(0).await?;
-            log.write_all(LOG_TRUNCATED).await?;
-            log.write_all(&tail).await?;
+            (&mut log).take(keep).read_to_end(&mut tail)?;
+            log.seek(SeekFrom::Start(0))?;
+            log.set_len(0)?;
+            log.write_all(LOG_TRUNCATED)?;
+            log.write_all(&tail)?;
             length = LOG_TRUNCATED.len() as u64 + tail.len() as u64;
         }
-        log.write_all(&chunk).await?;
+        log.write_all(&chunk)?;
         length += chunk.len() as u64;
     }
     Ok(())
@@ -791,7 +794,7 @@ mod tests {
         let file =
             fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&path).unwrap();
         let (sender, receiver) = mpsc::channel(16);
-        let writer = tokio::spawn(spool(tokio::fs::File::from_std(file), receiver, None));
+        let writer = tokio::spawn(spool(file, receiver, None));
         for index in 0..300 {
             sender.send(vec![b'a' + (index % 26) as u8; 8192]).await.unwrap();
         }

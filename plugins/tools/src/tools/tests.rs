@@ -417,6 +417,14 @@ async fn a_run_nobody_waits_on_names_its_log_and_ends_by_its_process_group() {
     let id = started.0.split_whitespace().nth(1).unwrap().to_owned();
     assert!(started.0.contains(&crate::runs::log_path(&cwd, &id).display().to_string()), "{started:?}");
     let group = started.0.rsplit("kill -- -").next().unwrap().trim_end_matches(']').to_owned();
+    // Wait until the shell has actually started and printed its marker before
+    // signalling the process group, avoiding a macOS /bin/sh startup-signal race.
+    for _ in 0..100 {
+        if crate::runs::peek(&cwd, &id, 1024).contains("begun") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 
     let ended = tools.execute(&call("2", serde_json::json!({"command": format!("kill -- -{group}")}))).await;
     assert!(ended.1, "{ended:?}");
