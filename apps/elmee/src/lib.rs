@@ -16,13 +16,17 @@ use elmee_plugin_tools::tools::ToolSet;
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn run() -> i32 {
-    if std::env::args_os().skip(1).any(|arg| arg == "--version" || arg == "-V") {
-        println!("elmee {}", env!("CARGO_PKG_VERSION"));
-        return 0;
-    }
-    if std::env::args_os().skip(1).any(|arg| arg == "--help" || arg == "-h") {
-        println!("{}", config::HELP);
-        return 0;
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match config::top_level_meta(&argv) {
+        Some("version") => {
+            println!("elmee {}", env!("CARGO_PKG_VERSION"));
+            return 0;
+        }
+        Some("help") => {
+            println!("{}", config::HELP);
+            return 0;
+        }
+        _ => {}
     }
     let local = tokio::task::LocalSet::new();
     let code = local
@@ -63,7 +67,7 @@ async fn start() -> Result<i32> {
         return serve_acp(config).await;
     }
     let registry = registry::load(&config.cwd)?;
-    let terminal = cfg!(feature = "tui") && config.prompt.is_none() && has_terminal();
+    let terminal = cfg!(feature = "tui") && config.prompt.is_none() && !config.watch && has_terminal();
     let discovery = registry.startup_models();
     let mut model =
         config.model.clone().or_else(|| registry.default_model.clone()).or_else(elmee_host::last_model);
@@ -299,16 +303,18 @@ async fn compose(
                 .join(format!("{}.tokens", std::process::id())),
         });
     }
+    let (bg_tx, bg_rx) = tokio::sync::mpsc::unbounded_channel::<elmee_core::BackgroundEvent>();
     let hooks = Hooks::discover(config.cwd.clone())?;
-    let mut tools = ToolSet::discover(config.cwd.clone())?;
+    let mut tools = ToolSet::discover(config.cwd.clone())?.with_events(bg_tx.clone());
+    let agent_name_slot = tools.agent_name_slot();
     tools.fit_to(config.compact_chars);
     if config.acp {
         tools.end_runs_with_it();
     }
     let explain = std::env::args_os().any(|arg| arg == "--explain-plugins");
-    // Whether a frontend stays to be spoken to again — a server, a terminal —
-    // rather than taking one prompt and leaving.
-    let interactive = config.acp || config.prompt.is_none();
+    // Whether a frontend stays to be spoken to again — a server, a terminal,
+    // or a headless `--watch` listener — rather than taking one prompt and leaving.
+    let interactive = config.acp || config.watch || config.prompt.is_none();
     // The resolved allowlist is the one authority for every tool namespace.
     let offered =
         |name: &str| config.tools.as_ref().is_none_or(|allowed| allowed.iter().any(|tool| tool == name));
@@ -371,8 +377,13 @@ async fn compose(
             .any(|tool| tool.starts_with("mcp__") || matches!(tool.as_str(), "mcp_call" | "mcp_describe"))
     }) {
         builder.plugin(
-            elmee_plugin_mcp::McpPlugin::for_mode(!explain, config.cwd.clone(), config.mcp_servers.clone())
-                .await?,
+            elmee_plugin_mcp::McpPlugin::for_mode(
+                !explain,
+                config.cwd.clone(),
+                config.mcp_servers.clone(),
+                Some(bg_tx.clone()),
+            )
+            .await?,
         )?;
     }
     if let Some(allowed) = &config.tools {
@@ -390,7 +401,7 @@ async fn compose(
     // only how long the frontend stays: one turn, until the caller closes the
     // pipe, or until a person quits. Behaviour inside a turn must not depend
     // on which of those was chosen.
-    let (runtime, events) = Runtime::new(
+    let (mut runtime, events) = Runtime::new(
         &elmee_host::Options {
             cwd: config.cwd.clone(),
             name: config.name.clone(),
@@ -401,6 +412,10 @@ async fn compose(
         },
         model_aliases,
     )?;
+    if let Ok(mut slot) = agent_name_slot.lock() {
+        *slot = Some(runtime.name().to_owned());
+    }
+    runtime.attach_events(bg_rx);
     let driver = Driver::new(agent, runtime);
     // This machine's model from now on. A run started with `-m` is a choice
     // like any other, so it settles the next bare run the same way `/model`
@@ -442,14 +457,13 @@ async fn launch(assembled: Assembled) -> Result<i32> {
     if let Some(warning) = elmee_plugin_tools::tools::missing_ripgrep() {
         elmee_core::diagnostic!("elmee: {warning}");
     }
-    // The frontend decides only how long to stay: one turn, or until a
-    // person quits.
-    let code = match base.prompt.clone() {
-        Some(prompt) => {
-            let mut driver = driver;
-            elmee_frontend_headless::run(&mut driver, prompt, base.json, events).await?
-        }
-        None => interactive(driver, &base, events).await?,
+    // The frontend decides only how long to stay: one turn, until stopped in
+    // `--watch` mode, or until a person quits the TUI.
+    let code = if base.watch || base.prompt.is_some() {
+        let mut driver = driver;
+        elmee_frontend_headless::run(&mut driver, base.prompt.clone(), base.json, base.watch, events).await?
+    } else {
+        interactive(driver, &base, events).await?
     };
     after_session(&base.cwd, base.session.as_deref()).await;
     Ok(code)

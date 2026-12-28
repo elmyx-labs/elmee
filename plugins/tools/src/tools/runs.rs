@@ -30,9 +30,14 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{LazyLock, Mutex},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
+
+use elmee_core::BackgroundEvent;
 
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -66,9 +71,26 @@ pub struct Run {
     pub pid: Option<u32>,
 }
 
+/// Runtime context a command inherits when started from a tool set.
+#[derive(Clone, Default)]
+pub struct RunContext {
+    pub agent_name: Option<String>,
+    pub wake_on: Option<String>,
+    pub events: Option<mpsc::UnboundedSender<BackgroundEvent>>,
+}
+
 pub struct StartedRun {
     pub run: Run,
     finished: oneshot::Receiver<std::result::Result<i32, String>>,
+    matched: Option<oneshot::Receiver<String>>,
+    backgrounded: Arc<AtomicBool>,
+}
+
+/// Outcome of foreground-waiting on a started run.
+pub enum WaitOutcome {
+    Done(Result<i32>),
+    Matched(String),
+    TimedOut,
 }
 
 impl StartedRun {
@@ -77,6 +99,33 @@ impl StartedRun {
             .await
             .map_err(|_| Error::Tool("run supervisor stopped before the command finished".into()))?
             .map_err(Error::Tool)
+    }
+
+    /// Wait up to `limit` for either command completion or a live `wake_on` match.
+    pub async fn wait_for(&mut self, limit: Duration) -> WaitOutcome {
+        let finished = &mut self.finished;
+        let matched = &mut self.matched;
+        let has_match = matched.is_some();
+        tokio::select! {
+            done = finished => WaitOutcome::Done(
+                done.map_err(|_| Error::Tool("run supervisor stopped before the command finished".into()))
+                    .and_then(|res| res.map_err(Error::Tool))
+            ),
+            Ok(line) = async {
+                match matched.as_mut() {
+                    Some(rx) => rx.await,
+                    None => std::future::pending().await,
+                }
+            }, if has_match => WaitOutcome::Matched(line),
+            () = tokio::time::sleep(limit) => WaitOutcome::TimedOut,
+        }
+    }
+
+    /// Hand this run over to background monitoring. Returns a line if `wake_on`
+    /// matched in the narrow window right before switching to background mode.
+    pub fn mark_backgrounded(&mut self) -> Option<String> {
+        self.backgrounded.store(true, Ordering::Release);
+        self.matched.as_mut().and_then(|rx| rx.try_recv().ok())
     }
 }
 
@@ -236,10 +285,21 @@ fn list_in(base: &Path) -> Vec<Run> {
 /// terminal's foreground group and Ctrl+C — which a person presses to stop the
 /// *agent* — would also kill a training job started hours earlier.
 pub async fn start(cwd: &Path, command: &str) -> Result<StartedRun> {
-    start_in(cwd, &directory(cwd), command, true).await
+    start_with(cwd, command, RunContext::default()).await
 }
 
-async fn start_in(cwd: &Path, base: &Path, command: &str, grouped: bool) -> Result<StartedRun> {
+/// Start `command` detached with optional agent identity and live `wake_on` watch.
+pub async fn start_with(cwd: &Path, command: &str, ctx: RunContext) -> Result<StartedRun> {
+    start_in(cwd, &directory(cwd), command, true, ctx).await
+}
+
+async fn start_in(
+    cwd: &Path,
+    base: &Path,
+    command: &str,
+    grouped: bool,
+    ctx: RunContext,
+) -> Result<StartedRun> {
     let slot = claim_slot_in(base)?;
     let started =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
@@ -262,11 +322,16 @@ async fn start_in(cwd: &Path, base: &Path, command: &str, grouped: bool) -> Resu
         .arg("-c")
         .arg(command)
         .current_dir(cwd)
+        .env("ELMEE_RUN_ID", &id)
+        .env("ELMEE_CWD", cwd)
         // Nothing, so a command that stops to ask something sees end-of-input
         // at once instead of waiting for an answer nobody can send.
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(agent) = &ctx.agent_name {
+        process.env("ELMEE_AGENT", agent);
+    }
     if grouped {
         process.process_group(0);
     }
@@ -278,12 +343,33 @@ async fn start_in(cwd: &Path, base: &Path, command: &str, grouped: bool) -> Resu
     fs::write(&record, serde_json::to_vec(&run).unwrap_or_default())?;
     let exit = exit_path_in(base, &id);
     let (finished_tx, finished) = oneshot::channel();
+    let backgrounded = Arc::new(AtomicBool::new(false));
+    let (watcher, matched) = match ctx.wake_on.as_deref().map(parse_patterns).filter(|p| !p.is_empty()) {
+        Some(patterns) => {
+            let (tx, rx) = oneshot::channel();
+            (
+                Some(Watcher {
+                    run_id: id.clone(),
+                    command: command.to_owned(),
+                    pattern_spec: ctx.wake_on.unwrap_or_default(),
+                    patterns,
+                    backgrounded: backgrounded.clone(),
+                    early: Some(tx),
+                    events: ctx.events,
+                    carry: String::new(),
+                    fired: false,
+                }),
+                Some(rx),
+            )
+        }
+        None => (None, None),
+    };
     tokio::spawn(async move {
         let _slot = slot;
         let (tx, rx) = mpsc::channel(16);
         let stdout = drain(stdout, tx.clone());
         let stderr = drain(stderr, tx);
-        let spool = spool(log, rx);
+        let spool = spool(log, rx, watcher);
         let (status, stdout, stderr, spool) = tokio::join!(child.wait(), stdout, stderr, spool);
         let result = status.map_err(|error| format!("cannot wait for command: {error}")).and_then(|status| {
             let code = status.code().unwrap_or(128);
@@ -300,7 +386,7 @@ async fn start_in(cwd: &Path, base: &Path, command: &str, grouped: bool) -> Resu
         });
         let _ = finished_tx.send(result);
     });
-    Ok(StartedRun { run, finished })
+    Ok(StartedRun { run, finished, matched, backgrounded })
 }
 
 /// What a run still going has written so far, bounded the way its final
@@ -429,11 +515,93 @@ async fn drain(mut stream: impl AsyncRead + Unpin, sender: mpsc::Sender<Vec<u8>>
     }
 }
 
+/// Live line matcher for `exec.wake_on`: inspects chunks as they spool and
+/// wakes the agent at most once on the first matching line.
+struct Watcher {
+    run_id: String,
+    command: String,
+    pattern_spec: String,
+    patterns: Vec<String>,
+    backgrounded: Arc<AtomicBool>,
+    early: Option<oneshot::Sender<String>>,
+    events: Option<mpsc::UnboundedSender<BackgroundEvent>>,
+    carry: String,
+    fired: bool,
+}
+
+fn parse_patterns(spec: &str) -> Vec<String> {
+    spec.split('|').map(str::trim).filter(|part| !part.is_empty()).map(str::to_ascii_lowercase).collect()
+}
+
+impl Watcher {
+    fn feed(&mut self, chunk: &[u8]) {
+        if self.fired {
+            return;
+        }
+        self.carry.push_str(&String::from_utf8_lossy(chunk));
+        while let Some(at) = self.carry.find('\n') {
+            let line = self.carry[..at].trim_end_matches('\r').to_owned();
+            self.carry.drain(..=at);
+            if self.matches(&line) {
+                self.fire(line);
+                return;
+            }
+        }
+        // Check an unterminated line too (e.g. a server prompt without trailing newline),
+        // and bound the carry buffer so a huge single line cannot grow unbounded.
+        if self.matches(&self.carry) {
+            let line = std::mem::take(&mut self.carry);
+            self.fire(line);
+        } else if self.carry.len() > 4096 {
+            let trimmed = elmee_core::text::tail(&self.carry, 2048).to_owned();
+            self.carry = trimmed;
+        }
+    }
+
+    fn matches(&self, line: &str) -> bool {
+        let lower = line.to_ascii_lowercase();
+        self.patterns.iter().any(|needle| lower.contains(needle))
+    }
+
+    fn fire(&mut self, line: String) {
+        self.fired = true;
+        let clipped = elmee_core::text::clip(&line, 1024);
+        if !self.backgrounded.load(Ordering::Acquire)
+            && let Some(early) = self.early.take()
+            && early.send(clipped.clone()).is_ok()
+        {
+            return;
+        }
+        if let Some(events) = &self.events {
+            let body = format!(
+                "{}\n{}",
+                self.command,
+                elmee_core::text::fenced("output", " trusted=\"no\"", &clipped)
+            );
+            let _ = events.send(BackgroundEvent {
+                id: format!("run-match-{}", self.run_id),
+                prompt: elmee_core::text::fenced(
+                    "run_match",
+                    &format!(" id=\"{}\" pattern=\"{}\"", self.run_id, self.pattern_spec.replace('"', "'")),
+                    &body,
+                ),
+            });
+        }
+    }
+}
+
 /// A rotating tail on disk: output remains visible while the process runs,
 /// but repeated output can never grow the state directory without limit.
-async fn spool(mut log: tokio::fs::File, mut receiver: mpsc::Receiver<Vec<u8>>) -> std::io::Result<()> {
+async fn spool(
+    mut log: tokio::fs::File,
+    mut receiver: mpsc::Receiver<Vec<u8>>,
+    mut watcher: Option<Watcher>,
+) -> std::io::Result<()> {
     let mut length = 0_u64;
     while let Some(chunk) = receiver.recv().await {
+        if let Some(watch) = watcher.as_mut() {
+            watch.feed(&chunk);
+        }
         if length + chunk.len() as u64 > MAX_RUN_LOG {
             let keep = MAX_RUN_LOG / 2;
             let start = length.saturating_sub(keep);
@@ -537,8 +705,9 @@ mod tests {
         fs::create_dir_all(&cwd).unwrap();
         // The supervisor is what this test owns; process-group behaviour has its
         // own tests and must not make this one red.
-        let mut first = start_in(&cwd, &base, "true", false).await.unwrap();
-        let mut started = start_in(&cwd, &base, "printf hello; exit 3", false).await.unwrap();
+        let mut first = start_in(&cwd, &base, "true", false, RunContext::default()).await.unwrap();
+        let mut started =
+            start_in(&cwd, &base, "printf hello; exit 3", false, RunContext::default()).await.unwrap();
         let run = started.run.clone();
         assert_ne!(first.run.id, run.id, "two runs in the same second are still two runs");
         assert_eq!(first.wait().await.unwrap(), 0);
@@ -559,10 +728,15 @@ mod tests {
         let cwd = std::env::temp_dir().join(elmee_core::unique("run-ends"));
         let base = cwd.join("runs");
         fs::create_dir_all(&base).unwrap();
-        let mut started =
-            start_in(&cwd, &base, "echo https://shop.example/item; seq 1 5000; echo FAILED", false)
-                .await
-                .unwrap();
+        let mut started = start_in(
+            &cwd,
+            &base,
+            "echo https://shop.example/item; seq 1 5000; echo FAILED",
+            false,
+            RunContext::default(),
+        )
+        .await
+        .unwrap();
         started.wait().await.unwrap();
         let output = take_output_in(&base, &started.run.id, 1_000);
         let log = log_path_in(&base, &started.run.id);
@@ -593,7 +767,7 @@ mod tests {
         let file =
             fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&path).unwrap();
         let (sender, receiver) = mpsc::channel(16);
-        let writer = tokio::spawn(spool(tokio::fs::File::from_std(file), receiver));
+        let writer = tokio::spawn(spool(tokio::fs::File::from_std(file), receiver, None));
         for index in 0..300 {
             sender.send(vec![b'a' + (index % 26) as u8; 8192]).await.unwrap();
         }
@@ -616,6 +790,40 @@ mod tests {
         drop(held);
         assert!(claim_slot_in(&base).is_ok(), "a completed run returns its slot");
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn wake_on_emits_a_single_background_event_and_passes_agent_env() {
+        let cwd = std::env::temp_dir().join(elmee_core::unique("run-wake"));
+        let base = cwd.join("runs");
+        fs::create_dir_all(&base).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut started = start_in(
+            &cwd,
+            &base,
+            "printf 'agent=%s run=%s\\n' \"$ELMEE_AGENT\" \"$ELMEE_RUN_ID\"; sleep 0.08; echo 'Server READY on :3000'; echo 'READY again'",
+            false,
+            RunContext {
+                agent_name: Some("worker-1".into()),
+                wake_on: Some("error|ready on".into()),
+                events: Some(tx),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(started.mark_backgrounded(), None);
+        let event = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("wake event arrived")
+            .expect("channel open");
+        assert!(event.prompt.contains("<run_match"), "{}", event.prompt);
+        assert!(event.prompt.contains("Server READY on :3000"), "{}", event.prompt);
+        assert_eq!(started.wait().await.unwrap(), 0);
+        assert!(rx.try_recv().is_err(), "wake_on fires at most once per run");
+        let output = take_output_in(&base, &started.run.id, MAX_RUN_OUTPUT);
+        assert!(output.contains("agent=worker-1"), "{output}");
+        assert!(output.contains(&format!("run={}", started.run.id)), "{output}");
+        let _ = fs::remove_dir_all(cwd);
     }
 
     #[test]

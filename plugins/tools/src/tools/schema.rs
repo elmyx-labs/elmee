@@ -65,8 +65,10 @@ pub(super) fn definitions() -> Vec<Value> {
              paths over globs or $()/backticks, and never target recursive/destructive commands at \
              home, root or workspace directories.\n\
              Long commands keep running in the background after the wait and notify you on finish \
-             (never sleep to wait). Stdin is empty: pass answers via flags or pipes.",
-            r#"{"type":"object","properties":{"command":{"type":"string"},"yield_ms":{"type":"integer","minimum":0,"description":"How long to wait before returning. 0 returns as soon as the run starts: use it for work longer than a couple of minutes (a build, a test suite, a training job) or a server. Omitted waits the default"},"max_output_bytes":{"type":"integer","minimum":1,"description":"Cap on the output this call returns, at most 48 KiB. Longer output keeps its beginning and its end and names the log holding the rest"}},"required":["command"]}"#,
+             (never sleep to wait). Use wake_on for a daemon/watcher to wake on a log line without \
+             polling, or `elmee notify --to \"$ELMEE_AGENT\"` from a script. Stdin is empty: pass \
+             answers via flags or pipes.",
+            r#"{"type":"object","properties":{"command":{"type":"string"},"yield_ms":{"type":"integer","minimum":0,"description":"How long to wait before returning. 0 returns as soon as the run starts: use it for work longer than a couple of minutes (a build, a test suite, a training job) or a server. Omitted waits the default"},"max_output_bytes":{"type":"integer","minimum":1,"description":"Cap on the output this call returns, at most 48 KiB. Longer output keeps its beginning and its end and names the log holding the rest"},"wake_on":{"type":"string","description":"Optional case-insensitive substring (or '|'-separated patterns) to watch in live output; returns early if matched during yield_ms or wakes you once in the background without polling"}},"required":["command"]}"#,
         ),
     ];
     SPECS
@@ -98,5 +100,10 @@ args! {
     PatchArgs { patch: String, check: Option<String> }
     EditItem { path: String, old: String, new: String, count: Option<usize> }
     EditBatchArgs { edits: Vec<EditItem>, check: Option<String> }
-    ExecArgs { command: String, yield_ms: Option<u64>, max_output_bytes: Option<u64> }
+    ExecArgs {
+        command: String,
+        yield_ms: Option<u64>,
+        max_output_bytes: Option<u64>,
+        wake_on: Option<String>,
+    }
 }

@@ -51,8 +51,9 @@ fn failure_record(error: &Error) -> Value {
 
 pub async fn run(
     driver: &mut Driver,
-    prompt: String,
+    prompt: Option<String>,
     json: bool,
+    watch: bool,
     mut runtime_rx: tokio::sync::mpsc::UnboundedReceiver<RuntimeEvent>,
 ) -> Result<i32> {
     let started = std::time::Instant::now();
@@ -73,43 +74,86 @@ pub async fn run(
     };
 
     let responder = driver.runtime.responder();
+    if let Some(prompt) = prompt
+        && let Some(code) = run_one(
+            driver,
+            Some(prompt),
+            json,
+            watch,
+            started,
+            &mut on_event,
+            &mut runtime_rx,
+            &responder,
+            &mut sigint,
+            &mut sigterm,
+        )
+        .await
+    {
+        return Ok(code);
+    }
+    if !watch {
+        return Ok(0);
+    }
+    loop {
+        while driver.has_work() {
+            if let Some(code) = run_one(
+                driver,
+                None,
+                json,
+                true,
+                started,
+                &mut on_event,
+                &mut runtime_rx,
+                &responder,
+                &mut sigint,
+                &mut sigterm,
+            )
+            .await
+            {
+                return Ok(code);
+            }
+        }
+        tokio::select! {
+            event = runtime_rx.recv() => match event {
+                None => return Ok(0),
+                Some(RuntimeEvent::Wake) => {}
+                Some(other) => handle_runtime(other, json, &responder),
+            },
+            (code, name) = wait_signal(&mut sigint, &mut sigterm) => {
+                emit_signal(&driver.agent, started, json, name);
+                return Ok(code);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_one(
+    driver: &mut Driver,
+    prompt: Option<String>,
+    json: bool,
+    watch: bool,
+    started: std::time::Instant,
+    on_event: &mut Box<dyn FnMut(AgentEvent) + Send>,
+    runtime_rx: &mut tokio::sync::mpsc::UnboundedReceiver<RuntimeEvent>,
+    responder: &elmee_host::Responder,
+    sigint: &mut tokio::signal::unix::Signal,
+    sigterm: &mut tokio::signal::unix::Signal,
+) -> Option<i32> {
     enum Outcome {
         Turn(Result<String>),
         Signal(i32, &'static str),
     }
     let outcome = {
-        let turn = driver.turn(Some(prompt), &mut on_event);
+        let turn = driver.turn(prompt, on_event);
         tokio::pin!(turn);
         loop {
             tokio::select! {
-            result = &mut turn => break Outcome::Turn(result),
-            Some(event) = runtime_rx.recv() => match event {
-                RuntimeEvent::Interaction { request, .. } => {
-                    let id = match &request {
-                        elmee_core::InteractionRequest::Questions { id, .. } => id,
-                    };
-                    if json {
-                        emit(&serde_json::json!({
-                            "type": "interaction_cancelled",
-                            "id": id,
-                            "reason": "one-shot mode cannot answer interactive requests"
-                        }));
-                    }
-                    responder.respond(id, elmee_core::InteractionResponse::Cancel);
-                }
-                RuntimeEvent::Snapshot { agents, name } if json => emit(&serde_json::json!({
-                    "type":"runtime", "name":name, "agents":agents
-                })),
-                RuntimeEvent::Snapshot { .. } | RuntimeEvent::Wake | RuntimeEvent::Child { .. } => {}
-            },
-            // 130 and 143 are the shell's own codes for SIGINT and SIGTERM; a
-            // supervisor reads them to tell "cancelled" from "crashed".
-            (code, name) = async {
-                tokio::select! {
-                    _ = sigint.recv() => (130, "SIGINT"),
-                    _ = sigterm.recv() => (143, "SIGTERM"),
-                }
-            } => break Outcome::Signal(code, name),
+                result = &mut turn => break Outcome::Turn(result),
+                Some(event) = runtime_rx.recv() => handle_runtime(event, json, responder),
+                // 130 and 143 are the shell's own codes for SIGINT and SIGTERM; a
+                // supervisor reads them to tell "cancelled" from "crashed".
+                (code, name) = wait_signal(sigint, sigterm) => break Outcome::Signal(code, name),
             }
         }
     };
@@ -120,7 +164,7 @@ pub async fn run(
             } else {
                 println!();
             }
-            Ok(0)
+            (!watch).then_some(0)
         }
         Outcome::Turn(Err(error)) => {
             if json {
@@ -128,22 +172,64 @@ pub async fn run(
             } else {
                 eprintln!("elmee: {error}");
             }
-            Ok(if error.is_provider_quota() { 75 } else { 1 })
+            if error.is_provider_quota() {
+                Some(75)
+            } else if watch {
+                None
+            } else {
+                Some(1)
+            }
         }
         Outcome::Signal(code, name) => {
-            if json {
-                // A supervisor that stops a run at its deadline still has to
-                // account for what the run spent before it was stopped.
-                let mut record = totals(&driver.agent, started);
-                record["type"] = "error".into();
-                record["message"] = format!("aborted by {name}").into();
-                record["signal"] = name.into();
-                emit(&record);
-            } else {
-                eprintln!("aborted");
-            }
-            Ok(code)
+            emit_signal(&driver.agent, started, json, name);
+            Some(code)
         }
+    }
+}
+
+fn handle_runtime(event: RuntimeEvent, json: bool, responder: &elmee_host::Responder) {
+    match event {
+        RuntimeEvent::Interaction { request, .. } => {
+            let id = match &request {
+                elmee_core::InteractionRequest::Questions { id, .. } => id,
+            };
+            if json {
+                emit(&serde_json::json!({
+                    "type": "interaction_cancelled",
+                    "id": id,
+                    "reason": "headless mode cannot answer interactive requests"
+                }));
+            }
+            responder.respond(id, elmee_core::InteractionResponse::Cancel);
+        }
+        RuntimeEvent::Snapshot { agents, name } if json => emit(&serde_json::json!({
+            "type":"runtime", "name":name, "agents":agents
+        })),
+        RuntimeEvent::Snapshot { .. } | RuntimeEvent::Wake | RuntimeEvent::Child { .. } => {}
+    }
+}
+
+async fn wait_signal(
+    sigint: &mut tokio::signal::unix::Signal,
+    sigterm: &mut tokio::signal::unix::Signal,
+) -> (i32, &'static str) {
+    tokio::select! {
+        _ = sigint.recv() => (130, "SIGINT"),
+        _ = sigterm.recv() => (143, "SIGTERM"),
+    }
+}
+
+fn emit_signal(agent: &Agent, started: std::time::Instant, json: bool, name: &str) {
+    if json {
+        // A supervisor that stops a run at its deadline still has to
+        // account for what the run spent before it was stopped.
+        let mut record = totals(agent, started);
+        record["type"] = "error".into();
+        record["message"] = format!("aborted by {name}").into();
+        record["signal"] = name.into();
+        emit(&record);
+    } else {
+        eprintln!("aborted");
     }
 }
 

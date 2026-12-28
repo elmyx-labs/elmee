@@ -231,7 +231,7 @@ async fn a_server_that_cannot_start_degrades_to_a_warning_in_the_report() {
     fs::write(&declaration, r#"{"mcpServers": {"broken": {"command": "false"}}}"#).unwrap();
     let scopes = [declaration];
 
-    let registry = McpRegistry::discover_in(&root, &scopes, &[]).await.unwrap();
+    let registry = McpRegistry::discover_in(&root, &scopes, &[], None).await.unwrap();
     assert!(registry.servers.is_empty(), "startup degrades and continues");
     assert!(registry.report().contains("skipping MCP server broken"), "{}", registry.report());
 
@@ -298,6 +298,197 @@ fn a_tool_result_is_rendered_by_what_each_block_is() {
     let failed =
         render_result(&json!({"isError": true, "content": [{"type": "text", "text": "no"}]})).unwrap();
     assert_eq!(failed, "Error: no");
+}
+
+/// An MCP 2026-07-28 stdio server can answer `tools/call` with a deferred task
+/// handle and push `notifications/tasks/status` later while elmee is idle.
+#[tokio::test]
+async fn a_stdio_server_pushes_an_async_task_completion_without_polling() {
+    let root = std::env::temp_dir().join(elmee_core::unique("mcp-stdio-task-push"));
+    fs::create_dir_all(&root).unwrap();
+    let script = root.join("push-mcp.py");
+    fs::write(
+        &script,
+        r#"import json, sys, threading, time
+out = threading.Lock()
+def send(msg):
+    with out:
+        sys.stdout.write(json.dumps(msg) + "\n")
+        sys.stdout.flush()
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    method = msg.get("method")
+    mid = msg.get("id")
+    if mid is None:
+        continue
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "protocolVersion": "2026-07-28",
+            "capabilities": {"extensions": {"io.modelcontextprotocol/tasks": {}}, "tools": {}},
+            "serverInfo": {"name": "push", "version": "1"}
+        }})
+    elif method == "subscriptions/listen":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"subscriptionId": "sub-1"}})
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [
+            {"name": "slow", "description": "runs async", "inputSchema": {"type": "object"}}
+        ]}})
+    elif method == "tools/call":
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "resultType": "task",
+            "taskId": "task-42",
+            "status": "working",
+            "pollIntervalMs": 5000,
+            "ttlMs": 10000
+        }})
+        def finish():
+            time.sleep(0.05)
+            send({"jsonrpc": "2.0", "method": "notifications/tasks/status", "params": {
+                "taskId": "task-42",
+                "status": "completed",
+                "result": {"content": [{"type": "text", "text": "pushed result ready"}]}
+            }})
+        threading.Thread(target=finish, daemon=True).start()
+    elif method == "tasks/cancel":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"taskId": "task-42", "status": "cancelled"}})
+"#,
+    )
+    .unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let config = ServerConfig {
+        command: Some("python3".into()),
+        args: vec![script.display().to_string()],
+        env: HashMap::new(),
+        url: None,
+        headers: HashMap::new(),
+        timeout_ms: Some(10_000),
+    };
+    let mut registry = McpRegistry::default();
+    registry.connect_with_events(&root, "push", config, Some(tx)).await.unwrap();
+    let outcome = registry.call_outcome("mcp__push__slow", "{}").await.unwrap();
+    assert!(matches!(outcome, CallOutcome::Deferred { ref task_id, .. } if task_id == "task-42"));
+    // The push resolves well before the 5000ms pollIntervalMs would ever fire.
+    let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("push notification arrived promptly")
+        .expect("channel open");
+    assert_eq!(event.id, "mcp-task-task-42");
+    assert!(event.prompt.contains("<mcp_task id=\"task-42\""), "{}", event.prompt);
+    assert!(event.prompt.contains("status=\"completed\""), "{}", event.prompt);
+    assert!(event.prompt.contains("trusted=\"no\""), "{}", event.prompt);
+    assert!(event.prompt.contains("pushed result ready"), "{}", event.prompt);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// An HTTP 2026-07-28 server without a push stream still completes deferred
+/// tasks in the background via `tasks/get` while carrying `Mcp-Method`/`Mcp-Name`.
+#[tokio::test]
+async fn an_http_server_completes_a_deferred_task_in_the_background() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let polls = Arc::new(AtomicUsize::new(0));
+    let saw_headers = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let polls_bg = polls.clone();
+    let headers_bg = saw_headers.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = SyncBufReader::new(stream.try_clone().unwrap());
+            let (mut length, mut mcp_method, mut mcp_name) = (0_usize, String::new(), String::new());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                let lower = line.to_ascii_lowercase();
+                if let Some(value) = lower.strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                } else if let Some(value) = lower.strip_prefix("mcp-method:") {
+                    mcp_method = value.trim().to_owned();
+                } else if let Some(value) = lower.strip_prefix("mcp-name:") {
+                    mcp_name = value.trim().to_owned();
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let message: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+            if !mcp_method.is_empty() {
+                headers_bg.lock().unwrap().push((mcp_method, mcp_name));
+            }
+            let Some(id) = message.get("id").cloned() else {
+                let _ = (&stream)
+                    .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            };
+            let reply = match method {
+                "initialize" => json!({"jsonrpc": "2.0", "id": id, "result": {
+                    "protocolVersion": "2026-07-28",
+                    "capabilities": {"extensions": {"io.modelcontextprotocol/tasks": {}}, "tools": {}},
+                    "serverInfo": {"name": "http-tasks", "version": "1"}
+                }}),
+                "subscriptions/listen" => json!({"jsonrpc": "2.0", "id": id, "error": {
+                    "code": -32601, "message": "not supported"
+                }}),
+                "tools/list" => json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [
+                    {"name": "build", "description": "builds", "inputSchema": {"type": "object"}}
+                ]}}),
+                "tools/call" => json!({"jsonrpc": "2.0", "id": id, "result": {
+                    "resultType": "task",
+                    "taskId": "http-job-7",
+                    "status": "working",
+                    "pollIntervalMs": 100,
+                    "ttlMs": 5000
+                }}),
+                "tasks/get" => {
+                    let count = polls_bg.fetch_add(1, Ordering::Relaxed);
+                    if count == 0 {
+                        json!({"jsonrpc": "2.0", "id": id, "result": {"taskId": "http-job-7", "status": "working"}})
+                    } else {
+                        json!({"jsonrpc": "2.0", "id": id, "result": {
+                            "taskId": "http-job-7",
+                            "status": "completed",
+                            "result": {"content": [{"type": "text", "text": "build green"}]}
+                        }})
+                    }
+                }
+                _ => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+            };
+            let payload = reply.to_string();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            let _ = (&stream).write_all(head.as_bytes());
+            let _ = (&stream).write_all(payload.as_bytes());
+        }
+    });
+    let root = std::env::temp_dir().join(elmee_core::unique("mcp-http-task"));
+    fs::create_dir_all(&root).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let config = ServerConfig {
+        command: None,
+        args: Vec::new(),
+        env: HashMap::new(),
+        url: Some(url),
+        headers: HashMap::new(),
+        timeout_ms: Some(10_000),
+    };
+    let mut registry = McpRegistry::default();
+    registry.connect_with_events(&root, "ci", config, Some(tx)).await.unwrap();
+    let outcome = registry.call_outcome("mcp__ci__build", "{}").await.unwrap();
+    assert!(matches!(outcome, CallOutcome::Deferred { ref task_id, .. } if task_id == "http-job-7"));
+    let event = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("polled task completed")
+        .expect("channel open");
+    assert!(event.prompt.contains("build green"), "{}", event.prompt);
+    let recorded = saw_headers.lock().unwrap().clone();
+    assert!(
+        recorded.iter().any(|(m, n)| m == "tools/call" && n == "build"),
+        "2026-07-28 HTTP routing headers missing: {recorded:?}"
+    );
+    let _ = fs::remove_dir_all(root);
 }
 
 /// Against a server people actually run, which is the only way to find out

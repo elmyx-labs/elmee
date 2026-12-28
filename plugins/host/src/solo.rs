@@ -21,6 +21,7 @@ pub struct Runtime {
     events: mpsc::UnboundedSender<RuntimeEvent>,
     options: Options,
     runs: tokio::task::JoinHandle<()>,
+    external_events: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// A turn nobody else is waiting on: all it owes is a wake for what arrived
@@ -60,7 +61,17 @@ impl Runtime {
                 }
             }
         });
-        Ok((Self { inbox, pending: Responder::default(), events, options: options.clone(), runs }, rx))
+        Ok((
+            Self {
+                inbox,
+                pending: Responder::default(),
+                events,
+                options: options.clone(),
+                runs,
+                external_events: None,
+            },
+            rx,
+        ))
     }
 
     pub fn responder(&self) -> Responder {
@@ -69,6 +80,20 @@ impl Runtime {
 
     pub fn steerer(&self) -> Steerer {
         Steerer(self.inbox.clone())
+    }
+
+    /// Forward externally produced background events (live run matches, async
+    /// MCP tasks) straight into this runtime's inbox, waking an idle agent.
+    pub fn attach_events(&mut self, mut rx: mpsc::UnboundedReceiver<BackgroundEvent>) {
+        let inbox = self.inbox.clone();
+        let forward = tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                inbox.push(event);
+            }
+        });
+        if let Some(old) = self.external_events.replace(forward) {
+            old.abort();
+        }
     }
 
     pub fn working_directory(&self) -> &Path {
@@ -119,5 +144,8 @@ impl Interactor for Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.runs.abort();
+        if let Some(external) = self.external_events.take() {
+            external.abort();
+        }
     }
 }

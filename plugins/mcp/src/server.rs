@@ -1,7 +1,12 @@
-//! One connected server: its transport, the handshake, requests and the
-//! bounded reading of what it sends back.
+//! One connected server: its transport, the handshake, full-duplex requests,
+//! push notifications, and the bounded reading of what it sends back.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use tokio::sync::{Mutex as AsyncMutex, oneshot};
 
 use super::*;
+use crate::tasks::{CreatedTask, Tracker};
 
 /// A server's own diagnostics, kept to a bound and read only when something
 /// goes wrong. Draining continuously matters even when nobody is looking: a
@@ -37,12 +42,216 @@ impl Diagnostics {
     }
 }
 
+type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
+
+/// Shared, Send-capable JSON-RPC client for `stdio` and Streamable HTTP
+/// servers so both foreground tool calls and background task watchers share one
+/// connection without blocking each other.
+#[derive(Clone)]
+pub(crate) struct RpcClient {
+    inner: RpcTransport,
+    next_id: Arc<AtomicU64>,
+    timeout: Duration,
+    version: Arc<Mutex<String>>,
+}
+
+#[derive(Clone)]
+enum RpcTransport {
+    Stdio {
+        stdin: Arc<AsyncMutex<Option<ChildStdin>>>,
+        pending: PendingMap,
+    },
+    Http {
+        client: reqwest::Client,
+        url: String,
+        headers: Vec<(String, String)>,
+        session: Arc<Mutex<Option<String>>>,
+    },
+}
+
+impl RpcClient {
+    fn set_version(&self, version: &str) {
+        if let Ok(mut current) = self.version.lock() {
+            *current = version.to_owned();
+        }
+    }
+
+    fn current_version(&self) -> String {
+        self.version.lock().map(|value| value.clone()).unwrap_or_default()
+    }
+
+    pub(crate) async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        match &self.inner {
+            RpcTransport::Http { .. } => {
+                let reply = self.post(&message, true).await?;
+                answer_of(reply, method)
+            }
+            RpcTransport::Stdio { stdin, pending } => {
+                let (tx, rx) = oneshot::channel();
+                pending.lock().expect("pending lock").insert(id, tx);
+                if let Err(error) = write_stdio(stdin, &message).await {
+                    pending.lock().expect("pending lock").remove(&id);
+                    return Err(error);
+                }
+                match tokio::time::timeout(self.timeout, rx).await {
+                    Ok(Ok(Ok(reply))) => answer_of(reply, method),
+                    Ok(Ok(Err(error))) => Err(error),
+                    Ok(Err(_)) => Err(Error::Provider("MCP server closed stdout".into())),
+                    Err(_) => {
+                        pending.lock().expect("pending lock").remove(&id);
+                        Err(self.late())
+                    }
+                }
+            }
+        }
+    }
+
+    async fn notify(&self, method: &str, params: Value) -> Result<()> {
+        let message = json!({"jsonrpc": "2.0", "method": method, "params": params});
+        match &self.inner {
+            RpcTransport::Http { .. } => self.post(&message, false).await.map(|_| ()),
+            RpcTransport::Stdio { stdin, .. } => write_stdio(stdin, &message).await,
+        }
+    }
+
+    /// Open a best-effort `subscriptions/listen` push stream over HTTP SSE (MCP
+    /// `2026-07-28`), forwarding server-initiated notifications into `tracker`.
+    fn spawn_http_listener(&self, tracker: Arc<Tracker>) -> Option<tokio::task::JoinHandle<()>> {
+        let RpcTransport::Http { client, url, headers, session } = &self.inner else {
+            return None;
+        };
+        let (client, url, headers, session) = (client.clone(), url.clone(), headers.clone(), session.clone());
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let version = self.current_version();
+        Some(tokio::spawn(async move {
+            let message = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "subscriptions/listen",
+                "params": { "notifications": ["notifications/tasks/status"] },
+            });
+            let mut request = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream, application/json")
+                .header("MCP-Protocol-Version", &version)
+                .header("Mcp-Method", "subscriptions/listen");
+            for (name, value) in &headers {
+                request = request.header(name, value);
+            }
+            if let Some(session_id) = session.lock().ok().and_then(|s| s.clone()) {
+                request = request.header("Mcp-Session-Id", session_id);
+            }
+            let Ok(response) = request.json(&message).send().await else { return };
+            if !response.status().is_success() {
+                return;
+            }
+            let streaming = response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with("text/event-stream"));
+            if !streaming {
+                return;
+            }
+            let _ = stream_notifications(response, &tracker).await;
+        }))
+    }
+
+    /// One Streamable HTTP exchange: post the message, and take the reply from
+    /// whichever of the two shapes the server chose to answer in.
+    async fn post(&self, message: &Value, expect_reply: bool) -> Result<Value> {
+        let RpcTransport::Http { client, url, headers, session } = &self.inner else {
+            return Err(Error::Provider("not an HTTP transport".into()));
+        };
+        let version = self.current_version();
+        let mut request = client
+            .post(url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", &version);
+        if version == STATELESS_VERSION
+            && let Some(method) = message.get("method").and_then(Value::as_str)
+        {
+            request = request.header("Mcp-Method", method);
+            if method == "tools/call"
+                && let Some(tool) = message.pointer("/params/name").and_then(Value::as_str)
+            {
+                request = request.header("Mcp-Name", tool);
+            }
+        }
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        if let Some(session_id) = session.lock().ok().and_then(|s| s.clone()) {
+            request = request.header("Mcp-Session-Id", session_id);
+        }
+        let response = tokio::time::timeout(self.timeout, request.json(message).send())
+            .await
+            .map_err(|_| self.late())?
+            .or_http()?;
+        // Handed out on initialize and required on everything after it for
+        // stateful revisions; harmlessly absent on stateless 2026-07-28 servers.
+        if let Some(issued) = response.headers().get("mcp-session-id").and_then(|value| value.to_str().ok())
+            && let Ok(mut slot) = session.lock()
+        {
+            *slot = Some(issued.to_owned());
+        }
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = read_body(response, MAX_MCP_FRAME).await.unwrap_or_default();
+            return Err(Error::Provider(format!(
+                "MCP server answered {status}: {}",
+                elmee_core::text::clip(&String::from_utf8_lossy(&body), 512)
+            )));
+        }
+        if !expect_reply {
+            return Ok(Value::Null);
+        }
+        let streaming = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("text/event-stream"));
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        if streaming {
+            tokio::time::timeout(self.timeout, read_events(response, &id)).await.map_err(|_| self.late())?
+        } else {
+            Ok(serde_json::from_slice(&read_body(response, MAX_MCP_FRAME).await?)?)
+        }
+    }
+
+    fn late(&self) -> Error {
+        Error::Provider(format!("MCP server did not respond within {} seconds", self.timeout.as_secs()))
+    }
+}
+
+async fn write_stdio(stdin: &Arc<AsyncMutex<Option<ChildStdin>>>, value: &Value) -> Result<()> {
+    let mut encoded = serde_json::to_vec(value)?;
+    encoded.push(b'\n');
+    let mut guard = stdin.lock().await;
+    let Some(stdin) = guard.as_mut() else {
+        return Err(Error::Provider("MCP server stdin is closed".into()));
+    };
+    stdin.write_all(&encoded).await?;
+    stdin.flush().await?;
+    Ok(())
+}
+
 pub(super) enum Transport {
-    /// A child process speaking JSON-RPC over its own pipes.
-    Stdio { child: Option<Child>, stdin: Option<ChildStdin>, stdout: BufReader<ChildStdout> },
+    /// A child process speaking JSON-RPC over its own pipes, read continuously
+    /// by `reader` so server-initiated notifications arrive even when idle.
+    Stdio {
+        child: Option<Child>,
+        rpc: RpcClient,
+        reader: tokio::task::JoinHandle<()>,
+        listener: Option<tokio::task::JoinHandle<()>>,
+    },
     /// Streamable HTTP: one POST per message, answered either with a JSON body
-    /// or with an event stream the reply arrives on.
-    Http { client: reqwest::Client, url: String, headers: Vec<(String, String)>, session: Option<String> },
+    /// or with an event stream, plus an optional `subscriptions/listen` stream.
+    Http { rpc: RpcClient, listener: Option<tokio::task::JoinHandle<()>> },
     /// The application that embeds the agent, asked directly. Each request
     /// says who is asking, since nothing was said once at the start.
     Channel(Channel),
@@ -51,70 +260,96 @@ pub(super) enum Transport {
 pub(super) struct McpServer {
     pub(super) name: String,
     transport: Transport,
-    next_id: u64,
     timeout: Duration,
     pub(super) diagnostics: Diagnostics,
     /// The stderr drain, owned so it ends when the server does.
     drain: Option<tokio::task::JoinHandle<()>>,
     /// Whether `tools/list` was cut off at the pagination bound.
     pub(super) truncated: bool,
-    /// The version both ends settled on, which every later HTTP request has to
-    /// carry.
+    /// The version both ends settled on.
     version: String,
-    root: PathBuf,
+    /// Whether the server advertised async task support (`io.modelcontextprotocol/tasks`).
+    pub(super) supports_tasks: bool,
+    /// Active async tasks for this server.
+    tasks: Arc<Tracker>,
     /// How long a hung-up server gets to exit before it is killed.
     exit_grace: Duration,
 }
 
 impl Drop for McpServer {
     fn drop(&mut self) {
+        self.tasks.cancel_all(self.rpc().cloned());
         if let Some(drain) = &self.drain {
             drain.abort();
         }
         // Hang up first and give the server a moment to leave on its own, so
         // that what it started — a browser — leaves with it. Wait on a
         // detached thread rather than blocking the current-thread ACP runtime.
-        if let Transport::Stdio { child, stdin, .. } = &mut self.transport {
-            drop(stdin.take());
-            if let Some(mut child) = child.take()
-                && child.try_wait().ok().flatten().is_none()
-            {
-                let grace = self.exit_grace;
-                std::thread::spawn(move || {
-                    let deadline = std::time::Instant::now() + grace;
-                    while child.try_wait().ok().flatten().is_none() && std::time::Instant::now() < deadline {
-                        std::thread::sleep(grace / 25);
-                    }
-                    // Dropping `child` with `kill_on_drop(true)` kills any server still alive.
-                    drop(child);
-                });
+        match &mut self.transport {
+            Transport::Stdio { child, rpc, reader, listener } => {
+                reader.abort();
+                if let Some(listener) = listener.take() {
+                    listener.abort();
+                }
+                if let RpcTransport::Stdio { stdin, .. } = &rpc.inner
+                    && let Ok(mut guard) = stdin.try_lock()
+                {
+                    drop(guard.take());
+                }
+                if let Some(mut child) = child.take()
+                    && child.try_wait().ok().flatten().is_none()
+                {
+                    let grace = self.exit_grace;
+                    std::thread::spawn(move || {
+                        let deadline = std::time::Instant::now() + grace;
+                        while child.try_wait().ok().flatten().is_none()
+                            && std::time::Instant::now() < deadline
+                        {
+                            std::thread::sleep(grace / 25);
+                        }
+                        // Dropping `child` with `kill_on_drop(true)` kills any server still alive.
+                        drop(child);
+                    });
+                }
             }
+            Transport::Http { listener, .. } => {
+                if let Some(listener) = listener.take() {
+                    listener.abort();
+                }
+            }
+            Transport::Channel(_) => {}
         }
     }
 }
 
 impl McpServer {
-    pub(super) async fn start(cwd: &Path, name: &str, config: ServerConfig) -> Result<Self> {
+    pub(super) async fn start(
+        cwd: &Path,
+        name: &str,
+        config: ServerConfig,
+        events: Option<tokio::sync::mpsc::UnboundedSender<elmee_core::BackgroundEvent>>,
+    ) -> Result<Self> {
         let timeout = config.timeout_ms.map_or(MCP_RESPONSE_TIMEOUT, Duration::from_millis);
         let diagnostics = Diagnostics::default();
+        let tracker = Arc::new(Tracker::new(events));
         let (transport, drain) = match (&config.command, &config.url) {
             (Some(_), Some(_)) => {
                 return Err(Error::Config("an MCP server has a command and a url; it takes one".into()));
             }
             (None, None) => return Err(Error::Config("an MCP server needs a command or a url".into())),
-            (Some(command), None) => spawn(cwd, command, &config, &diagnostics)?,
-            (None, Some(url)) => (http(url, &config)?, None),
+            (Some(command), None) => spawn(cwd, command, &config, timeout, &diagnostics, tracker.clone())?,
+            (None, Some(url)) => (http_transport(url, &config, timeout)?, None),
         };
         let mut server = Self {
             name: name.to_owned(),
             transport,
-            next_id: 1,
             timeout,
             diagnostics,
             drain,
             truncated: false,
             version: MCP_PROTOCOL_VERSIONS[0].to_owned(),
-            root: cwd.to_owned(),
+            supports_tasks: false,
+            tasks: tracker,
             exit_grace: Duration::from_millis(
                 std::env::var("ELMEE_MCP_EXIT_GRACE_MS")
                     .ok()
@@ -130,7 +365,16 @@ impl McpServer {
                     // Declared rather than empty: a server asks what the client
                     // can do before it asks the client to do it, and one that is
                     // told nothing assumes nothing.
-                    "capabilities": {"roots": {"listChanged": false}},
+                    "capabilities": {
+                        "roots": {"listChanged": false},
+                        "extensions": {
+                            "io.modelcontextprotocol/tasks": {
+                                "list": {},
+                                "cancel": {},
+                                "requests": { "tools": { "call": {} } }
+                            }
+                        }
+                    },
                     "clientInfo": {"name": "elmee", "version": env!("CARGO_PKG_VERSION")}
                 }),
             )
@@ -146,25 +390,72 @@ impl McpServer {
             return Err(Error::Provider(format!("unsupported MCP protocol version: {version}")));
         }
         server.version = version.to_owned();
+        if let Some(rpc) = server.rpc() {
+            rpc.set_version(version);
+        }
+        let capabilities = &initialized["capabilities"];
+        server.supports_tasks = capabilities.pointer("/extensions/io.modelcontextprotocol~1tasks").is_some()
+            || capabilities.get("tasks").is_some();
+        let supports_subscriptions =
+            version == STATELESS_VERSION || capabilities.get("subscriptions").is_some();
         server.notify("notifications/initialized", json!({})).await?;
+        // Opt into push notifications for task updates when the server speaks
+        // the subscription stream; if it declines, background `tasks/get` still works.
+        if server.supports_tasks && supports_subscriptions {
+            let tracker = server.tasks.clone();
+            match &mut server.transport {
+                Transport::Stdio { rpc, listener, .. } => {
+                    let rpc = rpc.clone();
+                    *listener = Some(tokio::spawn(async move {
+                        let _ = rpc
+                            .request(
+                                "subscriptions/listen",
+                                json!({ "notifications": ["notifications/tasks/status"] }),
+                            )
+                            .await;
+                    }));
+                }
+                Transport::Http { rpc, listener } => {
+                    *listener = rpc.spawn_http_listener(tracker);
+                }
+                Transport::Channel(_) => {}
+            }
+        }
         Ok(server)
     }
 
     /// A server on the other end of a channel: no process to start and no
     /// handshake to hold, which is what the stateless revision is for.
-    pub(super) fn over(cwd: &Path, name: &str, channel: Channel) -> Self {
+    pub(super) fn over(
+        _cwd: &Path,
+        name: &str,
+        channel: Channel,
+        events: Option<tokio::sync::mpsc::UnboundedSender<elmee_core::BackgroundEvent>>,
+    ) -> Self {
         Self {
             name: name.to_owned(),
             transport: Transport::Channel(channel),
-            next_id: 1,
             timeout: MCP_RESPONSE_TIMEOUT,
             diagnostics: Diagnostics::default(),
             drain: None,
             truncated: false,
             version: STATELESS_VERSION.to_owned(),
-            root: cwd.to_owned(),
+            supports_tasks: false,
+            tasks: Arc::new(Tracker::new(events)),
             exit_grace: Duration::ZERO,
         }
+    }
+
+    fn rpc(&self) -> Option<&RpcClient> {
+        match &self.transport {
+            Transport::Stdio { rpc, .. } | Transport::Http { rpc, .. } => Some(rpc),
+            Transport::Channel(_) => None,
+        }
+    }
+
+    pub(super) fn track_task(&self, exposed_tool: &str, created: CreatedTask) {
+        let Some(rpc) = self.rpc().cloned() else { return };
+        self.tasks.watch(rpc, self.name.clone(), exposed_tool.to_owned(), created);
     }
 
     pub(super) fn kind(&self) -> &'static str {
@@ -242,147 +533,44 @@ impl McpServer {
                 "io.modelcontextprotocol/clientInfo": {"name": "elmee", "version": env!("CARGO_PKG_VERSION")},
             });
             let asked = channel(method.to_owned(), params);
-            return tokio::time::timeout(self.timeout, asked).await.map_err(|_| self.late())?;
+            return tokio::time::timeout(self.timeout, asked).await.map_err(|_| {
+                Error::Provider(format!(
+                    "MCP server did not respond within {} seconds",
+                    self.timeout.as_secs()
+                ))
+            })?;
         }
-        let id = self.next_id;
-        self.next_id += 1;
-        let message = json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params});
-        match matches!(self.transport, Transport::Http { .. }) {
-            true => {
-                let reply = self.post(&message, true).await?;
-                answer_of(reply, method)
-            }
-            false => {
-                self.send(&message).await?;
-                loop {
-                    let message = self.receive().await?;
-                    // Answer the server's own requests instead of dropping them,
-                    // so a server waiting on a reply cannot stall the turn.
-                    if let Some(server_method) = message.get("method").and_then(Value::as_str) {
-                        if let Some(request_id) = message.get("id").cloned() {
-                            let reply = self.answer(server_method, request_id);
-                            self.send(&reply).await?;
-                        }
-                        continue;
-                    }
-                    if message.get("id").and_then(Value::as_u64) != Some(id) {
-                        continue;
-                    }
-                    return answer_of(message, method);
-                }
-            }
-        }
-    }
-
-    /// What elmee says when a server asks it for something.
-    ///
-    /// Only one question has an answer: where the work is. A filesystem server
-    /// that knows the project root confines itself to it, which is the same
-    /// boundary everything else here respects. The rest are refused explicitly,
-    /// because a server left waiting is a turn that never ends.
-    fn answer(&self, method: &str, id: Value) -> Value {
-        if method == "roots/list" {
-            return json!({
-                "jsonrpc": "2.0", "id": id,
-                "result": {"roots": [{
-                    "uri": format!("file://{}", self.root.display()),
-                    "name": self.root.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-                }]}
-            });
-        }
-        json!({
-            "jsonrpc": "2.0", "id": id,
-            "error": {"code": -32601, "message": format!("{method} is not supported by elmee")}
-        })
+        self.rpc().expect("non-channel server has rpc client").request(method, params).await
     }
 
     async fn notify(&mut self, method: &str, params: Value) -> Result<()> {
-        let message = json!({"jsonrpc":"2.0", "method":method, "params":params});
-        if matches!(self.transport, Transport::Http { .. }) {
-            return self.post(&message, false).await.map(|_| ());
+        match self.rpc() {
+            Some(rpc) => rpc.notify(method, params).await,
+            None => Ok(()),
         }
-        self.send(&message).await
     }
+}
 
-    /// One Streamable HTTP exchange: post the message, and take the reply from
-    /// whichever of the two shapes the server chose to answer in.
-    async fn post(&mut self, message: &Value, expect_reply: bool) -> Result<Value> {
-        let (client, url, headers, session) = match &self.transport {
-            Transport::Http { client, url, headers, session } => (client, url, headers, session),
-            _ => return Err(Error::Provider("not an HTTP transport".into())),
-        };
-        let mut request = client
-            .post(url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json, text/event-stream")
-            .header("MCP-Protocol-Version", &self.version);
-        for (name, value) in headers {
-            request = request.header(name, value);
-        }
-        if let Some(session) = session {
-            request = request.header("Mcp-Session-Id", session);
-        }
-        let response = tokio::time::timeout(self.timeout, request.json(message).send())
-            .await
-            .map_err(|_| self.late())?
-            .or_http()?;
-        // Handed out on initialize and required on everything after it.
-        if let Some(issued) = response.headers().get("mcp-session-id").and_then(|value| value.to_str().ok()) {
-            let issued = issued.to_owned();
-            if let Transport::Http { session, .. } = &mut self.transport {
-                *session = Some(issued);
-            }
-        }
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = read_body(response, MAX_MCP_FRAME).await.unwrap_or_default();
-            return Err(Error::Provider(format!(
-                "MCP server answered {status}: {}",
-                elmee_core::text::clip(&String::from_utf8_lossy(&body), 512)
-            )));
-        }
-        if !expect_reply {
-            return Ok(Value::Null);
-        }
-        let streaming = response
-            .headers()
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.starts_with("text/event-stream"));
-        let id = message.get("id").cloned().unwrap_or(Value::Null);
-        if streaming {
-            tokio::time::timeout(self.timeout, read_events(response, &id)).await.map_err(|_| self.late())?
-        } else {
-            Ok(serde_json::from_slice(&read_body(response, MAX_MCP_FRAME).await?)?)
-        }
+/// What elmee says when a server asks it for something.
+///
+/// Only one question has an answer: where the work is. A filesystem server
+/// that knows the project root confines itself to it, which is the same
+/// boundary everything else here respects. The rest are refused explicitly,
+/// because a server left waiting is a turn that never ends.
+fn answer(root: &Path, method: &str, id: Value) -> Value {
+    if method == "roots/list" {
+        return json!({
+            "jsonrpc": "2.0", "id": id,
+            "result": {"roots": [{
+                "uri": format!("file://{}", root.display()),
+                "name": root.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+            }]}
+        });
     }
-
-    fn late(&self) -> Error {
-        Error::Provider(format!("MCP server did not respond within {} seconds", self.timeout.as_secs()))
-    }
-
-    async fn send(&mut self, value: &Value) -> Result<()> {
-        let Transport::Stdio { stdin: Some(stdin), .. } = &mut self.transport else {
-            return Err(Error::Provider("not a stdio transport".into()));
-        };
-        let mut encoded = serde_json::to_vec(value)?;
-        encoded.push(b'\n');
-        stdin.write_all(&encoded).await?;
-        stdin.flush().await?;
-        Ok(())
-    }
-
-    async fn receive(&mut self) -> Result<Value> {
-        let timeout = self.timeout;
-        let Transport::Stdio { stdout, .. } = &mut self.transport else {
-            return Err(Error::Provider("not a stdio transport".into()));
-        };
-        let line =
-            tokio::time::timeout(timeout, read_frame(stdout, MAX_MCP_FRAME)).await.map_err(|_| {
-                Error::Provider(format!("MCP server did not respond within {} seconds", timeout.as_secs()))
-            })??;
-        Ok(serde_json::from_slice(&line)?)
-    }
+    json!({
+        "jsonrpc": "2.0", "id": id,
+        "error": {"code": -32601, "message": format!("{method} is not supported by elmee")}
+    })
 }
 
 /// A JSON-RPC reply, as either the result it carries or the error it reports.
@@ -397,7 +585,9 @@ fn spawn(
     cwd: &Path,
     command: &str,
     config: &ServerConfig,
+    timeout: Duration,
     diagnostics: &Diagnostics,
+    tracker: Arc<Tracker>,
 ) -> Result<(Transport, Option<tokio::task::JoinHandle<()>>)> {
     let program: OsString =
         if command.contains('/') { cwd.join(command).into_os_string() } else { command.into() };
@@ -425,13 +615,66 @@ fn spawn(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
-    let stdin = child.stdin.take().ok_or_else(|| Error::Provider("MCP server has no stdin".into()))?;
+    let stdin = Arc::new(AsyncMutex::new(Some(
+        child.stdin.take().ok_or_else(|| Error::Provider("MCP server has no stdin".into()))?,
+    )));
     let stdout = child.stdout.take().ok_or_else(|| Error::Provider("MCP server has no stdout".into()))?;
     let drain = child.stderr.take().map(|stderr| diagnostics.drain(stderr));
-    Ok((Transport::Stdio { child: Some(child), stdin: Some(stdin), stdout: BufReader::new(stdout) }, drain))
+    let pending: PendingMap = Arc::default();
+    let reader = {
+        let stdin = stdin.clone();
+        let pending = pending.clone();
+        let root = cwd.to_owned();
+        tokio::spawn(async move {
+            let mut stdout = BufReader::new(stdout);
+            loop {
+                match read_frame(&mut stdout, MAX_MCP_FRAME).await {
+                    Ok(line) => {
+                        let Ok(message) = serde_json::from_slice::<Value>(&line) else { continue };
+                        if let Some(server_method) = message.get("method").and_then(Value::as_str) {
+                            if let Some(request_id) = message.get("id").cloned() {
+                                let reply = answer(&root, server_method, request_id);
+                                let _ = write_stdio(&stdin, &reply).await;
+                            } else {
+                                tracker.on_notification(&message);
+                            }
+                            continue;
+                        }
+                        if let Some(id) = message.get("id").and_then(Value::as_u64) {
+                            let waiter = pending.lock().expect("pending lock").remove(&id);
+                            if let Some(waiter) = waiter {
+                                let _ = waiter.send(Ok(message));
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let reason = error.to_string();
+                        let waiters: Vec<_> =
+                            pending.lock().expect("pending lock").drain().map(|(_, tx)| tx).collect();
+                        for waiter in waiters {
+                            let _ = waiter.send(Err(Error::Provider(reason.clone())));
+                        }
+                        break;
+                    }
+                }
+            }
+        })
+    };
+    let rpc = RpcClient {
+        inner: RpcTransport::Stdio { stdin, pending },
+        next_id: Arc::new(AtomicU64::new(1)),
+        timeout,
+        version: Arc::new(Mutex::new(MCP_PROTOCOL_VERSIONS[0].to_owned())),
+    };
+    Ok((Transport::Stdio { child: Some(child), rpc, reader, listener: None }, drain))
 }
 
+#[cfg(test)]
 pub(super) fn http(url: &str, config: &ServerConfig) -> Result<Transport> {
+    http_transport(url, config, MCP_RESPONSE_TIMEOUT)
+}
+
+fn http_transport(url: &str, config: &ServerConfig, timeout: Duration) -> Result<Transport> {
     // A declaration is the user's own writing rather than the model's, so this
     // is hygiene and not a contour check: plaintext to a remote host would put
     // the tokens below on the wire in the clear.
@@ -442,12 +685,18 @@ pub(super) fn http(url: &str, config: &ServerConfig) -> Result<Transport> {
     if parsed.scheme() != "https" && !local {
         return Err(Error::Config(format!("MCP url must be https, or http on the loopback: {url}")));
     }
-    Ok(Transport::Http {
-        client: reqwest::Client::builder().build().or_http()?,
-        url: url.to_owned(),
-        headers: config.headers.iter().map(|(name, value)| (name.clone(), expand(value))).collect(),
-        session: None,
-    })
+    let rpc = RpcClient {
+        inner: RpcTransport::Http {
+            client: reqwest::Client::builder().build().or_http()?,
+            url: url.to_owned(),
+            headers: config.headers.iter().map(|(name, value)| (name.clone(), expand(value))).collect(),
+            session: Arc::default(),
+        },
+        next_id: Arc::new(AtomicU64::new(1)),
+        timeout,
+        version: Arc::new(Mutex::new(MCP_PROTOCOL_VERSIONS[0].to_owned())),
+    };
+    Ok(Transport::Http { rpc, listener: None })
 }
 
 fn looks_like_credential(name: &str) -> bool {
@@ -525,6 +774,34 @@ async fn read_events(mut response: reqwest::Response, id: &Value) -> Result<Valu
             }
         }
     }
+}
+
+/// Drain an HTTP SSE `subscriptions/listen` stream, routing server-initiated
+/// notifications into `tracker` until the stream closes.
+async fn stream_notifications(mut response: reqwest::Response, tracker: &Tracker) -> Result<()> {
+    let mut buffer = Vec::new();
+    while let Some(chunk) = response.chunk().await.or_http()? {
+        if buffer.len() + chunk.len() > MAX_MCP_FRAME {
+            return Ok(());
+        }
+        buffer.extend_from_slice(&chunk);
+        while let Some((end, delimiter)) = next_sse_boundary(&buffer) {
+            let event = String::from_utf8_lossy(&buffer[..end]).into_owned();
+            buffer.drain(..end + delimiter);
+            let data: String = event
+                .lines()
+                .filter_map(|line| line.strip_prefix("data:").map(str::trim_start))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if data.is_empty() {
+                continue;
+            }
+            if let Ok(message) = serde_json::from_str::<Value>(&data) {
+                tracker.on_notification(&message);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn next_sse_boundary(bytes: &[u8]) -> Option<(usize, usize)> {

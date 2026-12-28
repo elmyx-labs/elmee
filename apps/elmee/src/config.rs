@@ -52,6 +52,9 @@ pub struct Config {
     pub session: Option<PathBuf>,
     pub prompt: Option<String>,
     pub json: bool,
+    /// Stay running in headless mode and wake on background events (notify,
+    /// finished runs, MCP tasks) until signalled.
+    pub watch: bool,
     /// Serve the Agent Client Protocol on stdio: the embedding surface.
     pub acp: bool,
     /// MCP servers the caller handed over for this run, beyond what the
@@ -110,6 +113,7 @@ impl Config {
         let mut resume = false;
         let mut prompt = Vec::new();
         let mut json = false;
+        let mut watch = false;
         let mut acp = false;
         let mut name = None;
         let mut agent_depth = 0;
@@ -121,8 +125,14 @@ impl Config {
         let mut tools = None;
         let mut explain = false;
 
+        let mut literal = false;
         while let Some(arg) = args.next() {
+            if literal {
+                prompt.push(arg);
+                continue;
+            }
             match arg.as_str() {
+                "--" => literal = true,
                 "--model" | "-m" => model = Some(next_value(&mut args, "--model")?),
                 "--reasoning-effort" => {
                     reasoning_effort = parse_reasoning_effort(&next_value(&mut args, "--reasoning-effort")?)?;
@@ -137,6 +147,7 @@ impl Config {
                 "--continue" | "-c" => resume = true,
                 "--no-session" => persist = false,
                 "--json" => json = true,
+                "--watch" => watch = true,
                 "--acp" => acp = true,
                 // Consumed by the stock application after assembly. Keeping
                 // it out of Config prevents composition diagnostics becoming
@@ -205,6 +216,7 @@ impl Config {
             session,
             prompt: (!prompt.is_empty()).then(|| prompt.join(" ")),
             json,
+            watch,
             acp,
             mcp_servers: Vec::new(),
             name,
@@ -241,6 +253,47 @@ fn parse_reasoning_effort(value: &str) -> Result<ReasoningEffortSetting> {
     })
 }
 
+/// Whether the leading CLI options ask for top-level help or version.
+///
+/// Scanning only the option prefix (skipping values of value-bearing flags and
+/// stopping at a subcommand, `--`, or positional prompt) prevents flags inside
+/// a prompt or subcommand (`elmee notify --help`, `elmee "explain --version"`)
+/// from being intercepted by the binary's own help/version output.
+pub fn top_level_meta(argv: &[String]) -> Option<&'static str> {
+    if matches!(argv.first().map(String::as_str), Some("notify" | "login" | "logout")) {
+        return None;
+    }
+    let mut index = 0;
+    while index < argv.len() {
+        let arg = argv[index].as_str();
+        match arg {
+            "-V" | "--version" => return Some("version"),
+            "-h" | "--help" => return Some("help"),
+            "--" => return None,
+            "-m"
+            | "--model"
+            | "--reasoning-effort"
+            | "--max-steps"
+            | "--max-billed-tokens"
+            | "--token-ledger"
+            | "--compact-chars"
+            | "--session"
+            | "--name"
+            | "--agent-depth"
+            | "--add-dir"
+            | "--cwd"
+            | "--system-prompt"
+            | "--append-system-prompt"
+            | "--skills"
+            | "--tools"
+            | "--role" => index += 2,
+            value if value.starts_with('-') && value != "-" => index += 1,
+            _ => return None,
+        }
+    }
+    None
+}
+
 // A plain literal, flush against the left margin: an escaped newline would
 // swallow the leading whitespace that aligns the option descriptions.
 pub const HELP: &str = "\
@@ -254,8 +307,8 @@ Commands:
   login [codex]                Sign in to Codex, which a ChatGPT
                                subscription pays for (the default)
   logout [codex]               Forget the Codex sign-in
-  notify [--to NAME] TEXT      Deliver an event to agents running in this
-                               directory (--stdin adds an untrusted payload)
+  notify [options] TEXT        Deliver an event to agents running in a project
+                               (--cwd DIR, --to NAME, --id ID, --stdin)
 
 Options:
   -h, --help                   Print this help and exit
@@ -280,6 +333,8 @@ Options:
   --add-dir DIR                Additional workspace directory (repeatable)
   --cwd DIR                    Run in DIR instead of the current directory
   --json                       Headless: emit JSONL agent events, not text
+  --watch                      Headless: stay running and wake on notify,
+                               background runs and async MCP tasks until stopped
   --acp                        Serve the Agent Client Protocol on stdio, so an
                                editor can drive this process; one warm process
                                serves every session it opens
@@ -351,5 +406,16 @@ mod tests {
             ReasoningEffortSetting::Level(Low).resolve(Some(High)),
             ReasoningEffortSetting::Level(Low)
         );
+    }
+
+    #[test]
+    fn top_level_help_and_version_do_not_intercept_subcommands_or_prompts() {
+        let s = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect::<Vec<_>>();
+        assert_eq!(top_level_meta(&s(&["--help"])), Some("help"));
+        assert_eq!(top_level_meta(&s(&["-m", "ollama/x", "--version"])), Some("version"));
+        assert_eq!(top_level_meta(&s(&["notify", "--help"])), None);
+        assert_eq!(top_level_meta(&s(&["explain", "--help"])), None);
+        assert_eq!(top_level_meta(&s(&["--system-prompt", "--version", "hi"])), None);
+        assert_eq!(top_level_meta(&s(&["--", "--help"])), None);
     }
 }

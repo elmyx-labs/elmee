@@ -14,7 +14,13 @@ use crate::{Envelope, deliver, peers_of, unique};
 /// Without a recipient the event goes to every live peer in the project. The
 /// operator's instruction and untrusted event data remain separate so payload
 /// text cannot silently acquire instruction authority.
-pub fn notify(cwd: &Path, to: Option<&str>, text: &str, data: Option<&str>) -> Result<String, String> {
+pub fn notify(
+    cwd: &Path,
+    to: Option<&str>,
+    text: &str,
+    data: Option<&str>,
+    id: Option<&str>,
+) -> Result<String, String> {
     let base = elmee_plugin_paths::project_state_directory(cwd);
     let recipients: Vec<String> = match to {
         Some(name) => vec![name.to_owned()],
@@ -28,7 +34,15 @@ pub fn notify(cwd: &Path, to: Option<&str>, text: &str, data: Option<&str>) -> R
         return Err(format!("no elmee agent is running in {}", cwd.display()));
     }
 
-    let id = unique("external");
+    let id = match id {
+        Some(given) if crate::valid_message_id(given) => given.to_owned(),
+        Some(given) => {
+            return Err(format!(
+                "invalid notification id {given:?}: use ASCII letters, digits, '.', '_', '-' or ':'"
+            ));
+        }
+        None => unique("external"),
+    };
     let body = match data {
         None => text.to_owned(),
         Some(data) => format!("{text}\n{}", elmee_core::text::fenced("data", " trusted=\"no\"", data)),

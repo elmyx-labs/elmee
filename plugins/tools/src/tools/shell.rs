@@ -18,10 +18,17 @@ pub(super) async fn exec(
     args: &ExecArgs,
     default_limit: u64,
     ids: &mut Vec<String>,
+    agent_name: Option<String>,
+    events: Option<tokio::sync::mpsc::UnboundedSender<elmee_core::BackgroundEvent>>,
 ) -> Result<String> {
     let limit = args.max_output_bytes.unwrap_or(default_limit).min(runs::MAX_RUN_OUTPUT);
     let yield_for = args.yield_ms.map_or(*TOOL_TIMEOUT, Duration::from_millis);
-    let mut started = runs::start(cwd, &args.command).await?;
+    let mut started = runs::start_with(
+        cwd,
+        &args.command,
+        runs::RunContext { agent_name, wake_on: args.wake_on.clone(), events },
+    )
+    .await?;
     let id = started.run.id.clone();
     ids.retain(|id| runs::outcome(cwd, id).is_none());
     ids.push(id.clone());
@@ -34,15 +41,21 @@ pub(super) async fn exec(
         runs::log_path(cwd, &id).display()
     );
     if yield_for.is_zero() {
+        if let Some(line) = started.mark_backgrounded() {
+            return Ok(format!(
+                "{}\n[run {id} matched wake_on ({line}) and is still going; {carry_on}]",
+                runs::peek(cwd, &id, limit)
+            ));
+        }
         return Ok(format!("[run {id} started and nothing is waiting on it; {carry_on}]"));
     }
     // A wait that is dropped is a turn someone stopped: the command goes with
     // it. A wait that runs out is different — that run carries on by design.
     let mut waiting = Abandon { cwd, id: &id, armed: true };
-    let waited = tokio::time::timeout(yield_for, started.wait()).await;
+    let outcome = started.wait_for(yield_for).await;
     waiting.armed = false;
-    match waited {
-        Ok(Ok(_)) => {
+    match outcome {
+        runs::WaitOutcome::Done(Ok(_)) => {
             let mut output = runs::take_output(cwd, &id, limit);
             if elmee_core::text::exit_status(&output).is_none() && masks_exit_status(&args.command) {
                 output.push_str(
@@ -51,15 +64,27 @@ pub(super) async fn exec(
             }
             Ok(output)
         }
-        Ok(Err(error)) => {
+        runs::WaitOutcome::Done(Err(error)) => {
             runs::abandon(cwd, &id);
             Err(error)
         }
-        Err(_) => Ok(format!(
-            "{}\n[run {id} is still going after {}ms and was not stopped; {carry_on}]",
+        runs::WaitOutcome::Matched(line) => Ok(format!(
+            "{}\n[run {id} matched wake_on ({line}) and is still going; {carry_on}]",
             runs::peek(cwd, &id, limit),
-            yield_for.as_millis()
         )),
+        runs::WaitOutcome::TimedOut => {
+            if let Some(line) = started.mark_backgrounded() {
+                return Ok(format!(
+                    "{}\n[run {id} matched wake_on ({line}) and is still going; {carry_on}]",
+                    runs::peek(cwd, &id, limit),
+                ));
+            }
+            Ok(format!(
+                "{}\n[run {id} is still going after {}ms and was not stopped; {carry_on}]",
+                runs::peek(cwd, &id, limit),
+                yield_for.as_millis()
+            ))
+        }
     }
 }
 

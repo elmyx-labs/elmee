@@ -33,11 +33,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStdin, Command},
 };
 
 use elmee_core::{
-    Error, Handler, Plugin, PluginFuture, Registrar, Result, ToolOutcome,
+    BackgroundEvent, Error, Handler, Plugin, PluginFuture, Registrar, Result, ToolOutcome,
     message::{Image, ToolCall},
 };
 
@@ -55,7 +55,8 @@ const MCP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// One JSONL frame. Tool payloads may be sizeable, but a server must not make
 /// the agent allocate without limit before it sends a newline.
 const MAX_MCP_FRAME: usize = 4 * 1024 * 1024;
-const MCP_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const MCP_PROTOCOL_VERSIONS: &[&str] =
+    &["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// The revision with no handshake, which is the one a channel carries.
 const STATELESS_VERSION: &str = "2026-07-28";
 /// The strictest provider's ceiling on a function name.
@@ -87,10 +88,25 @@ impl McpRegistry {
     /// Connect every declared server. One that cannot be reached degrades to
     /// a warning: a broken server must not take the agent down with it.
     pub async fn discover(cwd: &Path, given: &[Declared]) -> Result<Self> {
-        Self::discover_in(cwd, &scopes(cwd), given).await
+        Self::discover_in(cwd, &scopes(cwd), given, None).await
     }
 
-    async fn discover_in(cwd: &Path, scopes: &[PathBuf], given: &[Declared]) -> Result<Self> {
+    /// Connect every declared server with an optional background event sink for
+    /// deferred MCP tasks (`io.modelcontextprotocol/tasks`).
+    pub async fn discover_with_events(
+        cwd: &Path,
+        given: &[Declared],
+        events: Option<tokio::sync::mpsc::UnboundedSender<BackgroundEvent>>,
+    ) -> Result<Self> {
+        Self::discover_in(cwd, &scopes(cwd), given, events).await
+    }
+
+    async fn discover_in(
+        cwd: &Path,
+        scopes: &[PathBuf],
+        given: &[Declared],
+        events: Option<tokio::sync::mpsc::UnboundedSender<BackgroundEvent>>,
+    ) -> Result<Self> {
         let mut registry = Self::default();
         let mut claimed: Vec<String> = Vec::new();
         // Stage every server in deterministic order first, then connect them
@@ -140,10 +156,11 @@ impl McpRegistry {
             .into_iter()
             .map(|target| {
                 let cwd = cwd.to_owned();
+                let events = events.clone();
                 let fut: std::pin::Pin<Box<dyn std::future::Future<Output = _>>> = Box::pin(async move {
                     match target {
                         Pending::Channel(name, channel) => {
-                            let mut server = McpServer::over(&cwd, &name, channel);
+                            let mut server = McpServer::over(&cwd, &name, channel, events);
                             let tools = match server.list_tools().await {
                                 Ok(tools) => Ok((server, tools)),
                                 Err(error) => Err(server.explain(error).await),
@@ -151,7 +168,7 @@ impl McpRegistry {
                             (name, tools)
                         }
                         Pending::Config(name, config) => {
-                            let res = match McpServer::start(&cwd, &name, config).await {
+                            let res = match McpServer::start(&cwd, &name, config, events).await {
                                 Ok(mut server) => match server.list_tools().await {
                                     Ok(tools) => Ok((server, tools)),
                                     Err(error) => Err(server.explain(error).await),
@@ -182,7 +199,18 @@ impl McpRegistry {
 
     #[cfg(test)]
     async fn connect(&mut self, cwd: &Path, server_name: &str, config: ServerConfig) -> Result<()> {
-        let mut server = McpServer::start(cwd, server_name, config).await?;
+        self.connect_with_events(cwd, server_name, config, None).await
+    }
+
+    #[cfg(test)]
+    async fn connect_with_events(
+        &mut self,
+        cwd: &Path,
+        server_name: &str,
+        config: ServerConfig,
+        events: Option<tokio::sync::mpsc::UnboundedSender<BackgroundEvent>>,
+    ) -> Result<()> {
+        let mut server = McpServer::start(cwd, server_name, config, events).await?;
         let tools = match server.list_tools().await {
             Ok(tools) => tools,
             Err(error) => return Err(server.explain(error).await),
@@ -273,6 +301,17 @@ impl McpRegistry {
     }
 
     pub async fn call(&mut self, name: &str, arguments: &str) -> Result<(String, Vec<Image>, bool)> {
+        match self.call_outcome(name, arguments).await? {
+            CallOutcome::Immediate { output, images, is_error } => Ok((output, images, is_error)),
+            CallOutcome::Deferred { task_id, status } => Ok((
+                format!("[mcp task {task_id} ({status}) started for {name}; you are told when it ends]"),
+                Vec::new(),
+                false,
+            )),
+        }
+    }
+
+    async fn call_outcome(&mut self, name: &str, arguments: &str) -> Result<CallOutcome> {
         let (server, original) =
             self.routes.get(name).cloned().ok_or_else(|| Error::Tool(format!("unknown MCP tool: {name}")))?;
         let arguments: Value = serde_json::from_str(arguments)?;
@@ -281,8 +320,18 @@ impl McpRegistry {
             .await;
         match result {
             Ok(result) => {
+                if let Some(created) = tasks::parse_created(&result) {
+                    let task_id = created.id.clone();
+                    let status = created.status.clone();
+                    self.servers[server].track_task(name, created);
+                    return Ok(CallOutcome::Deferred { task_id, status });
+                }
                 let is_error = result.get("isError").and_then(Value::as_bool) == Some(true);
-                Ok((render_result(&result)?, images_of(&result), is_error))
+                Ok(CallOutcome::Immediate {
+                    output: render_result(&result)?,
+                    images: images_of(&result),
+                    is_error,
+                })
             }
             // A server that has died says so once, with whatever it printed on
             // the way out; "closed stdout" alone sends the agent looking at its
@@ -292,6 +341,11 @@ impl McpRegistry {
             }
         }
     }
+}
+
+enum CallOutcome {
+    Immediate { output: String, images: Vec<Image>, is_error: bool },
+    Deferred { task_id: String, status: String },
 }
 
 /// Past this many MCP tools or schema bytes, expose two frozen gateway tools
@@ -312,16 +366,25 @@ impl McpPlugin {
     /// discovers its servers, and an explained or memory-only one declares the
     /// same capability inertly. Either way this is the final construction step,
     /// because discovery may start processes.
-    pub async fn for_mode(live: bool, cwd: PathBuf, given: Vec<Declared>) -> Result<Self> {
+    pub async fn for_mode(
+        live: bool,
+        cwd: PathBuf,
+        given: Vec<Declared>,
+        events: Option<tokio::sync::mpsc::UnboundedSender<BackgroundEvent>>,
+    ) -> Result<Self> {
         if live {
-            Self::discover(cwd, given).await
+            Self::discover(cwd, given, events).await
         } else {
             Ok(Self { registry: McpRegistry::default(), gateway: Vec::new() })
         }
     }
 
-    async fn discover(cwd: PathBuf, given: Vec<Declared>) -> Result<Self> {
-        let registry = McpRegistry::discover(&cwd, &given).await?;
+    async fn discover(
+        cwd: PathBuf,
+        given: Vec<Declared>,
+        events: Option<tokio::sync::mpsc::UnboundedSender<BackgroundEvent>>,
+    ) -> Result<Self> {
+        let registry = McpRegistry::discover_with_events(&cwd, &given, events).await?;
         // Startup runs before any frontend exists, so stderr is still a place
         // a person can see; later the same warnings live in `report`.
         for warning in &registry.warnings {
@@ -479,8 +542,12 @@ impl McpPlugin {
         arguments: &str,
         attach_schema_on_error: bool,
     ) -> ToolOutcome {
-        match self.registry.call(name, arguments).await {
-            Ok((output, images, failed)) => {
+        match self.registry.call_outcome(name, arguments).await {
+            Ok(CallOutcome::Deferred { task_id, status }) => ToolOutcome::new(
+                format!("[mcp task {task_id} ({status}) started for {name}; you are told when it ends]"),
+                true,
+            ),
+            Ok(CallOutcome::Immediate { output, images, is_error: failed }) => {
                 let framed = elmee_core::text::fenced("mcp_output", " trusted=\"no\"", &output);
                 let mut outcome = if failed {
                     let schema_hint = attach_schema_on_error
@@ -619,6 +686,7 @@ fn exposed_name(server: &str, tool: &str) -> String {
 }
 
 mod server;
+mod tasks;
 use server::*;
 
 #[derive(Deserialize)]

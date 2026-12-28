@@ -8,7 +8,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 /// A request body as the provider received it, once the run has ended.
@@ -589,4 +589,89 @@ fn a_finished_session_runs_the_project_hook_and_names_its_transcript() {
         serde_json::from_slice(&std::fs::read(&seen).expect("the hook ran")).expect("it was sent JSON");
     assert_eq!(payload["event"], "after_session");
     assert_eq!(payload["session"], transcript.display().to_string());
+}
+
+#[test]
+fn notify_help_is_not_intercepted_by_top_level_help() {
+    let (home, work) = scratch("notify-help");
+    let help = elmee(&home, &work).args(["notify", "--help"]).output().expect("elmee runs");
+    assert!(help.status.success(), "{}", String::from_utf8_lossy(&help.stderr));
+    let out = String::from_utf8_lossy(&help.stdout);
+    assert!(out.contains("usage: elmee notify") && out.contains("--cwd"), "{out}");
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+}
+
+#[test]
+fn headless_watch_wakes_on_notify_with_cwd_and_idempotency_key() {
+    use std::io::{BufRead, BufReader};
+
+    let (home, work) = scratch("watch-notify");
+    let mesh = home.join("mesh");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let _ = read_http_body(&mut stream);
+            let body = serde_json::json!({
+                "choices": [{"message": {"role": "assistant", "content": "woke-ok"}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2}
+            })
+            .to_string();
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+
+    let mut watcher = elmee(&home, &work)
+        .args(["--watch", "--json", "--no-session", "--name", "watcher", "-m", "ollama/stub"])
+        .env("ELMEE_MESH_ROOT", &mesh)
+        .env("ELMEE_BASE_URL", format!("http://{address}/v1"))
+        .env("ELMEE_API_KEY", "stub")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("watcher starts");
+
+    let stdout = watcher.stdout.take().expect("stdout");
+    let mut lines = BufReader::new(stdout).lines();
+    // Wait for the protocol line confirming the headless watcher is ready.
+    let first = lines.next().expect("protocol line").expect("readable");
+    assert!(first.contains("\"type\":\"protocol\""), "{first}");
+
+    // Deliver from a different working directory using `--cwd` and `--id`.
+    let notified = Command::new(env!("CARGO_BIN_EXE_elmee"))
+        .current_dir(&home)
+        .env("HOME", &home)
+        .env("ELMEE_MESH_ROOT", &mesh)
+        .args(["notify", "--id", "hook-42", "--to", "watcher", "--cwd"])
+        .arg(&work)
+        .arg("ci event")
+        .output()
+        .expect("notify runs");
+    assert!(
+        notified.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&notified.stdout),
+        String::from_utf8_lossy(&notified.stderr)
+    );
+
+    let mut saw_result = false;
+    for line in lines.by_ref() {
+        let line = line.expect("jsonl line");
+        if line.contains("\"type\":\"result\"") && line.contains("woke-ok") {
+            saw_result = true;
+            break;
+        }
+    }
+    let _ = watcher.kill();
+    let _ = watcher.wait();
+    assert!(saw_result, "headless --watch did not wake and produce a result on elmee notify");
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
 }

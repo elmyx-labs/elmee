@@ -7,7 +7,12 @@ one headless run; prompt `-` reads stdin.
 elmee -m MODEL
 elmee -m MODEL "fix the failing test"
 git diff | elmee -m MODEL --json --cwd /repo -
+elmee -m MODEL --watch --json --name watcher
 ```
+
+With `--watch`, headless mode stays alive after any initial prompt and wakes
+whenever an external `elmee notify`, a finished background `exec` run, a live
+`exec` `wake_on` match, or a deferred MCP task delivers an event.
 
 ## Reasoning depth and request metrics
 
@@ -129,9 +134,16 @@ MCP server.
 ## Process commands
 
 ```sh
-elmee notify --to reviewer "inspect the latest change"
+elmee notify --cwd /repo --to reviewer --id build-42 "inspect the latest change"
 gh api repos/owner/repo/issues/1 | elmee notify --stdin "triage this issue"
 ```
+
+Commands started through `exec` inherit `ELMEE_AGENT`, `ELMEE_RUN_ID`, and
+`ELMEE_CWD`, so background scripts and hooks can wake the agent directly with
+`elmee notify --to "$ELMEE_AGENT" --cwd "$ELMEE_CWD" ...`. For long-running
+daemons or watchers that do not exit, `exec`'s `wake_on` parameter watches live
+output for `|`-separated case-insensitive substrings and wakes the agent once
+on the first matching line without polling.
 
 ## TUI
 

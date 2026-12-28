@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -60,6 +61,11 @@ pub struct ToolSet {
     /// finished.
     runs: Vec<String>,
     runs_end_with_it: bool,
+    /// Shared slot populated by the composition root once the host claims a mesh
+    /// name, so child processes receive `ELMEE_AGENT` for `elmee notify`.
+    agent_name: Arc<Mutex<Option<String>>>,
+    /// Sink for live background events (`exec.wake_on`), wired to the host inbox.
+    events: Option<tokio::sync::mpsc::UnboundedSender<elmee_core::BackgroundEvent>>,
 }
 
 impl Drop for ToolSet {
@@ -81,7 +87,24 @@ impl ToolSet {
             prepared: HashMap::new(),
             runs: Vec::new(),
             runs_end_with_it: false,
+            agent_name: Arc::default(),
+            events: None,
         })
+    }
+
+    /// Hand over a sink for live run events (`exec.wake_on`).
+    pub fn with_events(
+        mut self,
+        events: tokio::sync::mpsc::UnboundedSender<elmee_core::BackgroundEvent>,
+    ) -> Self {
+        self.events = Some(events);
+        self
+    }
+
+    /// Shared slot where the composition root records this agent's project name
+    /// once the host claims it, so `exec` passes `ELMEE_AGENT` to child commands.
+    pub fn agent_name_slot(&self) -> Arc<Mutex<Option<String>>> {
+        self.agent_name.clone()
     }
 
     /// End the commands this set started, still running or not, when it is
@@ -110,31 +133,41 @@ impl ToolSet {
         let default_limit = self.default_run_output;
         let pictures_fit = self.pictures_fit;
         let viewed_image = self.viewed_image;
+        let agent_name = self.agent_name.lock().ok().and_then(|name| name.clone());
+        let events = self.events.clone();
         let mut tasks = tokio::task::JoinSet::new();
         for (order, call) in calls.iter().enumerate() {
             let cwd = cwd.clone();
             let id = call.id.clone();
             let args = call.function.arguments.clone();
+            let agent_name = agent_name.clone();
+            let events = events.clone();
             tasks.spawn(async move {
                 let began = std::time::SystemTime::now();
                 let mut local_runs = Vec::new();
                 let outcome = match parse::<schema::ExecArgs>(&args) {
-                    Ok(parsed) => match shell::exec(&cwd, &parsed, default_limit, &mut local_runs).await {
-                        Ok(output) => {
-                            let mut outcome = elmee_core::ToolOutcome::new(truncate(output), true);
-                            if pictures_fit
-                                && viewed_image
-                                && let Some((path, image)) = images::drawn(&outcome.output, &cwd, began)
-                            {
-                                outcome.output.push_str(&format!("\n[{path} is attached for inspection]"));
-                                outcome.images.push(image);
+                    Ok(parsed) => {
+                        match shell::exec(&cwd, &parsed, default_limit, &mut local_runs, agent_name, events)
+                            .await
+                        {
+                            Ok(output) => {
+                                let mut outcome = elmee_core::ToolOutcome::new(truncate(output), true);
+                                if pictures_fit
+                                    && viewed_image
+                                    && let Some((path, image)) = images::drawn(&outcome.output, &cwd, began)
+                                {
+                                    outcome
+                                        .output
+                                        .push_str(&format!("\n[{path} is attached for inspection]"));
+                                    outcome.images.push(image);
+                                }
+                                outcome
                             }
-                            outcome
+                            Err(error) => {
+                                elmee_core::ToolOutcome::new(truncate(format!("Error: {error}")), false)
+                            }
                         }
-                        Err(error) => {
-                            elmee_core::ToolOutcome::new(truncate(format!("Error: {error}")), false)
-                        }
-                    },
+                    }
                     Err(error) => elmee_core::ToolOutcome::new(truncate(format!("Error: {error}")), false),
                 };
                 (order, id, outcome, local_runs)
@@ -232,11 +265,14 @@ impl ToolSet {
                 self.edit_batch(parsed).await
             }
             "exec" => {
+                let agent_name = self.agent_name.lock().ok().and_then(|name| name.clone());
                 shell::exec(
                     self.workspace.root(),
                     &parse(arguments)?,
                     self.default_run_output,
                     &mut self.runs,
+                    agent_name,
+                    self.events.clone(),
                 )
                 .await
             }
@@ -264,10 +300,18 @@ impl ToolSet {
 
     async fn run_check(&mut self, applied: String, check: Option<String>) -> Result<String> {
         let Some(command) = check else { return Ok(applied) };
-        let check = schema::ExecArgs { command, yield_ms: None, max_output_bytes: None };
-        let output = shell::exec(self.workspace.root(), &check, self.default_run_output, &mut self.runs)
-            .await
-            .unwrap_or_else(|error| format!("[the check did not run: {error}]"));
+        let check = schema::ExecArgs { command, yield_ms: None, max_output_bytes: None, wake_on: None };
+        let agent_name = self.agent_name.lock().ok().and_then(|name| name.clone());
+        let output = shell::exec(
+            self.workspace.root(),
+            &check,
+            self.default_run_output,
+            &mut self.runs,
+            agent_name,
+            self.events.clone(),
+        )
+        .await
+        .unwrap_or_else(|error| format!("[the check did not run: {error}]"));
         Ok(format!("{applied}\n$ {}\n{output}", check.command))
     }
 }

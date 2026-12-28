@@ -238,6 +238,8 @@ pub struct Runtime {
     /// if it panics, the inbox silently never fills, so its death is checked
     /// for and said out loud instead.
     pub(super) mailbox: Option<tokio::task::JoinHandle<()>>,
+    /// Forwarder for plugin-originated background events (MCP tasks, live run matches).
+    external_events: Option<tokio::task::JoinHandle<()>>,
     /// Held open for the life of the process: this is what makes the name ours.
     _name_lock: std::fs::File,
     /// Tasks running a program the project declared rather than elmee.
@@ -305,6 +307,7 @@ impl Runtime {
             task_notify: Arc::new(Notify::new()),
             shutdown: Arc::new(AtomicBool::new(false)),
             mailbox: None,
+            external_events: None,
             _name_lock: name_lock,
             foreign: HashSet::new(),
         };
@@ -320,6 +323,20 @@ impl Runtime {
 
     pub fn steerer(&self) -> Steerer {
         Steerer(self.inbox.clone())
+    }
+
+    /// Forward externally produced background events (live run matches, async
+    /// MCP tasks) straight into this runtime's inbox, waking an idle agent.
+    pub fn attach_events(&mut self, mut rx: mpsc::UnboundedReceiver<BackgroundEvent>) {
+        let inbox = self.inbox.clone();
+        let forward = tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                inbox.push(event);
+            }
+        });
+        if let Some(old) = self.external_events.replace(forward) {
+            old.abort();
+        }
     }
 
     pub fn working_directory(&self) -> &std::path::Path {
@@ -478,6 +495,9 @@ impl Drop for Runtime {
         // resource that needs a graceful end, and exit should not wait a tick.
         if let Some(mailbox) = self.mailbox.take() {
             mailbox.abort();
+        }
+        if let Some(external) = self.external_events.take() {
+            external.abort();
         }
         let _ = fs::remove_file(self.base.join("agents").join(format!("{}.json", self.name)));
         for task in state.tasks.values_mut() {
