@@ -26,6 +26,6 @@ user's skills, MCP servers and settings are not part of the measurement.
 
 `homes/` (generated provider configs) and `npm/` are not kept here; the configs
 are the few lines each script's harness needs to reach port 18801 or 18802.
-`results/` holds the offline run and five embedded runs of 2026-12-04 — the
+`results/` holds the offline run and five embedded runs of 2026-12-28 — the
 table in the top-level README takes the median of the five, because OpenCode's
 start and idle memory vary from run to run — and the live run of 2026-11-10.

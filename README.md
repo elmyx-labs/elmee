@@ -3,55 +3,90 @@
 [![CI](https://github.com/bes-dev/elmee/actions/workflows/ci.yml/badge.svg)](https://github.com/bes-dev/elmee/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-**A coding agent small enough to put inside something else.**
+**A 3.7 MB native agent engine — use it as your terminal coding agent, or build custom harnesses on top of it in any language.**
 
-elmee is one 5 MB binary with no runtime to install. Run it in a terminal and
-it is a coding agent; start it with `--acp` and it is an agent *engine* that an
-editor, an IDE plugin or your own product drives over the
-[Agent Client Protocol](https://agentclientprotocol.com) — ready in ten
-milliseconds, holding seven megabytes while it waits, serving as many sessions
-as you open from the one process.
-
-It is written in Rust as an agent microkernel: a provider-neutral loop in
-`core`, every capability a plugin, and one composition root that decides what a
-product is made of.
+elmee is one standalone Rust binary with no runtime to install. Start it with no
+arguments and it is a fast, inline terminal coding agent; start it with `--watch`
+and it is a reactive headless daemon that sleeps at ~7 MB RAM until an external
+event wakes it; start it with `--acp` and it is an embeddable agent *engine*
+over the [Agent Client Protocol](https://agentclientprotocol.com) — ready in
+six milliseconds, serving any number of sessions from one process, with your own
+Python, TypeScript, Go, or Rust code supplying domain tools over the same pipe.
 
 ```sh
-elmee -m ollama/qwen3-coder                       # a terminal agent
-elmee -m codex/gpt-5.6-terra "fix the failing test"      # one run, then exit
-elmee --acp                                       # an engine for your application
+elmee -m ollama/qwen3-coder                       # interactive terminal agent
+elmee -m codex/gpt-5.6-terra "fix the failing test"  # one-shot headless run
+elmee --watch --json --role triage                # reactive daemon woken by events
+elmee --acp                                       # embeddable engine for IDEs & custom harnesses
 ```
 
-## Why another agent
+## Benchmarks
 
-Because the others are applications, and this one is a part.
+Other coding agents are heavyweight applications. elmee is built to be an
+ephemeral, almost invisible part of whatever you are building.
 
-| Measured on one machine, 2026-12-04 | elmee | pi | OpenCode | Codex | Claude Code |
+| Measured on one machine, 2026-12-28 | elmee | pi | OpenCode | Codex | Claude Code |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| On disk | 4.6 MB | 149 MB + Node | 174 MB | 291 MB | 386 MB |
-| Ready to take a prompt, as a server | 6 ms | ≈163 ms | 594 ms | 145 ms | 338 ms |
-| A second session in the same process | 0.8 ms | — | 1.1 ms | 5.6 ms | 123 ms |
-| Memory while idle, as a server | 7 MB | 172 MB | 847 MB | 246 MB | 708 MB |
-| Overhead of one text turn | 11 ms | 159 ms | 746 ms | 160 ms | 167 ms |
-| A warm turn, as a server | 0.8 ms | 1.4 ms | 12.1 ms | 14.2 ms | 10.4 ms |
-| Overhead of one tool call | 2.3 ms | 4.3 ms | 15.4 ms | 9.8 ms | 95 ms |
+| On disk | **3.7 MB** | 149 MB + Node | 137 MB | 289 MB | 324 MB |
+| Ready to take a prompt, as a server | **6.3 ms** | ≈175 ms | 795 ms | 157 ms | 283 ms |
+| A second session in the same process | **1.0 ms** | — | 2.0 ms | 35.8 ms | 144 ms |
+| Memory while idle, as a server | **7.2 MB** | 173 MB | 806 MB | 290 MB | 625 MB |
+| Overhead of one headless text turn | **13 ms** | 178 ms | 1281 ms | 233 ms | 104 ms |
+| Peak memory, headless | **5 MB** | 125 MB | 639 MB | 118 MB | 133 MB |
+| A warm turn, as a server | **0.9 ms** | 1.7 ms | 33.8 ms | 28.9 ms | 7.5 ms |
+| Overhead of one tool call (headless) | **3.0 ms** | 5.0 ms | 26.3 ms | 22.2 ms | 117 ms |
+| 8-tool-call turn, as a server | **34.3 ms** | 36.5 ms | 255 ms | 525 ms | 205 ms |
+| First request payload (system + tools) | **7.9 KB** | 5.8 KB | 30.1 KB | 37.3 KB | 48.7 KB |
 
-The scripts, the method and the raw results are in
-[`benchmarks/harnesses`](benchmarks/harnesses) (pi 1.4.0, OpenCode 1.19.6,
-Codex 0.172, Claude Code 2.1.335; Apple M4 Max).
+All five harnesses were measured against the same instant local stub in
+interleaved runs (`N = 15` headless, `5 × 20` warm embedded server runs,
+`15/15` and `5/5` verified tool completions across all five). The scripts,
+method and raw results are in [`benchmarks/harnesses`](benchmarks/harnesses)
+(elmee 0.3.5, pi 1.4.0, OpenCode 1.18.29, Codex 0.180.0, Claude Code 2.1.358;
+Apple M4 Max).
 
-Three things follow from being small and being a part:
+## Philosophy: compose around the kernel, not inside it
 
-- **It embeds.** One process, any number of sessions, a published protocol
-  with a schema, and two [one-file clients](clients). Your application can
-  hand the agent its own functions as tools over the same connection — no
-  server process, no port.
-- **It runs on local models.** Everything a request carries is sized to the
-  model's context window rather than fixed, old tool output is shortened before
-  anything is summarized, and the prompt stays byte-stable so a local server's
-  cache keeps hitting. An 8k window and a 200k one run the same agent.
-- **It stays out of the way.** No daemon, no telemetry, no account. State is
-  plain files under `~/.elmee`; a session is one JSONL file you can move.
+Most extensible agents embed a scripting runtime (Node, Bun, Python, Lua) inside
+the agent process so plugins can monkey-patch the loop and UI. That buys quick
+in-process hacks at the cost of a 150–800 MB runtime, plugin ordering bugs,
+unpredictable prompt-cache invalidation, and lock-in to one host language.
+
+elmee takes the opposite stance — **a small, boring, statically composed
+microkernel, extensible from the outside**:
+
+- **A frozen, explainable kernel.** Inside the binary, `core` owns one
+  provider-neutral turn loop and nothing else. Native plugins declare typed
+  roles (`Service`, `Handler`, `Middleware`) that commute regardless of
+  registration order and freeze before anything runs. `elmee --explain-plugins`
+  prints the resolved graph with zero side effects.
+- **Any language can build a custom harness on top.** Instead of forcing your
+  extension code into one embedded runtime, elmee exposes clean process and
+  protocol boundaries:
+  - *No-code harnesses* via `.elmee/roles/*.md` (custom system prompt, tool &
+    skill allowlists, `reasoning`, `max_steps`), `SKILL.md` commands,
+    `.elmee/hooks.json` (including `before_compaction` to preserve custom memory
+    or domain invariants across compactions), and MCP servers.
+  - *Polyglot programmatic harnesses* in ~40 lines of Python, TypeScript, Go, or
+    anything that speaks JSON-RPC over stdio: ACP + client-served MCP tools
+    (`mcpCapabilities.acp`) let your host process expose native functions directly
+    to the model with no separate MCP server or open port.
+  - *Native Rust harnesses* by composing `elmee-core` and `plugins/*` in your own
+    thin binary.
+- **Reactive push, never polling.** Long-running `exec` commands, live `wake_on`
+  log-line triggers, external `elmee notify` events, subagents, and deferred
+  MCP `2026-07-28` tasks all deliver into one background inbox that wakes an
+  idle agent automatically — zero `sleep` loops, zero wasted model turns.
+- **Prompt-cache discipline and local-model fit.** The prompt prefix is
+  byte-stable on every run, old tool output is pruned before summarizing, and
+  every budget — tool outputs, skill listings, `AGENTS.md`, compaction — scales
+  to the model's context window. An 8k local model and a 200k frontier model
+  run the same harness.
+- **No false boundaries.** No daemon to manage, no telemetry, no mandatory
+  account. State is plain files under `~/.elmee`; a session is one append-only
+  JSONL file you can copy, inspect, branch, and rewind.
+
+Read the full rationale in [docs/philosophy.md](docs/philosophy.md).
 
 ## Install
 
@@ -80,17 +115,56 @@ elmee login codex && elmee -m codex/gpt-5.6-terra
 ```
 
 Without a prompt you get the terminal interface; with one, a single run that
-prints the answer and exits; with `--json`, a JSONL stream for scripts:
+prints the answer and exits; with `--json`, a JSONL stream for scripts; with
+`--watch`, a headless listener that stays alive and reacts to external events:
 
 ```sh
 elmee "explain what this repository does"
 git diff | elmee --json --cwd /repo -
+elmee --watch --json --name watcher --role triage
+elmee notify --cwd /repo --to watcher --id ci-42 "tests failed on main"
 ```
 
 `elmee --help` is the complete CLI reference. The [user guide](docs/usage.md)
 covers sessions, rewinding a conversation and the files with it, the terminal
-interface, goals and background agents; [models and configuration](docs/models.md)
-covers providers, `models.json` and local models.
+interface, goals, `--watch` and background agents;
+[models and configuration](docs/models.md) covers providers, `models.json` and
+local models.
+
+## Build a custom harness on elmee
+
+```python
+from elmee import Elmee  # clients/python/elmee.py — one file, stdlib only
+
+def list_incidents(_args):
+    return [{"id": "INC-42", "service": "checkout", "status": "degraded"}]
+
+tools = {"list_incidents": ("Return open incidents.", {"type": "object"}, list_incidents)}
+
+with Elmee("-m", "ollama/qwen3-coder", tools=tools) as agent:
+    session = agent.session(
+        "/path/to/project",
+        system_prompt="You are an on-call triage harness. Use host tools first.",
+    )
+    for update in session.stream("check open incidents"):
+        if update["sessionUpdate"] == "agent_message_chunk":
+            print(update["content"]["text"], end="")
+```
+
+That is the whole harness: start one 3.7 MB process, inject a custom prompt,
+serve your own functions as model tools over the same connection, and stream
+results. Both [clients/python/elmee.py](clients/python/elmee.py) and
+[clients/typescript/elmee.ts](clients/typescript/elmee.ts) are single-file,
+zero-dependency SDKs supporting `options()`, `auth_status()`, `steer()`,
+`cancel()`, `history()`, `rewind()`, `checkout()`, model/reasoning switching,
+and reactive background updates (`agent.events()` / `onUpdate`). See
+[`examples/harness.py`](examples/harness.py) for a complete runnable example.
+
+Every message elmee sends is checked in its tests against the published ACP
+schema, and every capability it declares is exercised there. The
+[embedding guide](docs/embedding.md) documents the full surface;
+[genie.el](https://github.com/bes-dev/genie.el) is a complete product built on
+it, with not one line of agent loop of its own.
 
 ## Integrations
 
@@ -134,54 +208,31 @@ line start: the model list draws the same `●` after a space or `▸`. Reasonin
 (`✻`), your own prompts (`┃`) and tool calls use other marks, so no further
 filtering is needed.
 
-## Embed it
-
-```python
-from elmee import Elmee            # clients/python/elmee.py — one file, no dependencies
-
-def selection(arguments):
-    return editor.selected_text()
-
-tools = {"selection": ("What the user has selected.", {"type": "object"}, selection)}
-
-with Elmee("-m", "ollama/qwen3-coder", tools=tools) as agent:
-    session = agent.session("/path/to/project")
-    for update in session.stream("explain what I have selected"):
-        if update["sessionUpdate"] == "agent_message_chunk":
-            print(update["content"]["text"], end="")
-```
-
-That is the whole integration: start the process, open sessions, stream turns,
-and serve tools from your own code. The same in
-[TypeScript](clients/typescript/elmee.ts). Over the protocol a client can also
-give a session its own system prompt, list and resume past conversations, fork
-one, rename it, steer a turn that is running, rewind the conversation and the
-files to before any prompt, and watch subagents work as sessions of their own.
-
-Every message elmee sends is checked in its tests against the published
-schema, and every capability it declares is exercised there. The
-[embedding guide](docs/embedding.md) has the full surface;
-[genie.el](https://github.com/bes-dev/genie.el) is a complete product built on
-it, with not one line of agent loop of its own.
-
 ## What is in the box
 
-- **Tools**: a patch that can carry the command that checks it, shell with
-  background runs, and image viewing. The web is a browser's job,
-  reached through its [skill](docs/usage.md#web-pages).
-- **[MCP](docs/customization.md#mcp)** over stdio and Streamable HTTP — and,
-  embedded, over the connection the client already has.
-- **[Skills](docs/customization.md)** as plain `SKILL.md` files that are also
-  slash commands; project instructions from `AGENTS.md`.
-- **[Hooks](docs/customization.md#hooks-and-verification)** before a tool
-  call, after one, before the agent may call something done, and when a
-  session ends.
-- **Sessions** as single files, with [rewind and branches](docs/usage.md#sessions-rewind-and-branches):
-  go back to before any prompt, files included.
-- **Compaction in two stages**, so a long task survives a small window.
-- **[Subagents](docs/usage.md#goals-background-agents-and-project-peers)**
-  that are separate processes speaking the same protocol — another elmee, or
-  any other ACP agent — and a local mesh for independent agents in one project.
+- **Tools**: atomic `edit_batch` and `apply_patch` (each able to carry its own
+  verification command), `exec` with background runs, live `wake_on` log
+  triggers and `ELMEE_AGENT`/`ELMEE_CWD` env propagation, and `view_image`. The
+  web is a browser's job, reached through its [skill](docs/usage.md#web-pages).
+- **[MCP](docs/customization.md#mcp)** (`2026-07-28` down to `2024-11-05`) over
+  full-duplex stdio, Streamable HTTP, and client-embedded ACP — including
+  deferred async tasks (`io.modelcontextprotocol/tasks`) with push
+  `subscriptions/listen` and background fallback into the agent inbox.
+- **[Roles & Skills](docs/customization.md)**: `.elmee/roles/*.md` profiles
+  (`tools`, `skills`, `prompt: replace`, `reasoning`, `max_steps`), plain
+  `SKILL.md` files that double as slash commands, and `AGENTS.md` instructions.
+- **[Hooks](docs/customization.md#hooks-and-verification)**: process hooks for
+  `before_tool_call`, `after_tool_call`, `before_completion`,
+  `before_compaction` (carry custom state verbatim past compaction), and
+  `after_session`.
+- **Sessions** as single append-only JSONL files, with
+  [rewind and branches](docs/usage.md#sessions-rewind-and-branches): go back to
+  before any prompt, files included.
+- **Compaction in two stages** with optional auxiliary compact-model routing,
+  so a long task survives a small window.
+- **[Subagents & Project Mesh](docs/usage.md#goals-background-agents-and-project-peers)**:
+  separate processes speaking ACP (another elmee or any ACP agent), plus
+  `elmee notify` and `--watch` for event-driven external triggers.
 - **[Goals](docs/usage.md#goals-background-agents-and-project-peers)** via
   `examples/goal`, a loop around the agent that stops when the project's own
   check passes, not when the agent says it is done.
@@ -225,10 +276,10 @@ and a guide to [extending it](docs/extending.md).
 
 | | |
 | --- | --- |
-| [User guide](docs/usage.md) | Running it: sessions, rewind, the terminal interface, JSONL, goals, subagents |
+| [User guide](docs/usage.md) | Running it: sessions, rewind, the terminal interface, JSONL, `--watch`, goals, subagents |
 | [Models and configuration](docs/models.md) | Providers, `models.json`, model resolution, local models |
-| [Customization](docs/customization.md) | Skills and commands, MCP, hooks and verification |
-| [Embedding](docs/embedding.md) | The Agent Client Protocol surface, clients, what is declared |
+| [Customization](docs/customization.md) | Roles, skills and commands, MCP, hooks and compaction |
+| [Embedding & Harness SDK](docs/embedding.md) | The Agent Client Protocol surface, one-file Python/TS SDKs, what is declared |
 | [Architecture handbook](docs/README.md) | Why the code is shaped the way it is |
 | [SECURITY.md](SECURITY.md) | What bounds a running agent, and how to report a vulnerability |
 | [AGENTS.md](AGENTS.md) | Working on elmee itself — for people and for coding agents |

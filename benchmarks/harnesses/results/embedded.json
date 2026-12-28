@@ -1,17 +1,17 @@
 [
  {
   "elmee": {
-   "init_ms": 10.433583025587723,
-   "new_ms": 19.022332999156788,
-   "ready_ms": 29.45591602474451,
-   "first_turn_ms": 2.925375010818243,
-   "warm_first_chunk_ms": 0.9099790040636435,
-   "warm_turn_ms": 0.9464165050303563,
-   "warm_p90_ms": 1.1924999998882413,
-   "steps8_ms": 24.014249996980652,
+   "init_ms": 4.348874907009304,
+   "new_ms": 13.810375006869435,
+   "ready_ms": 18.15924991387874,
+   "first_turn_ms": 1.8232499714940786,
+   "warm_first_chunk_ms": 0.8144795428961515,
+   "warm_turn_ms": 0.9460420114919543,
+   "warm_p90_ms": 1.249167020432651,
+   "steps8_ms": 33.84408401325345,
    "steps_ok": true,
-   "second_new_ms": 0.8150830108206719,
-   "idle_rss_mb": 7.359375,
+   "second_new_ms": 0.8613329846411943,
+   "idle_rss_mb": 7.1875,
    "processes": 1,
    "protocol": 1,
    "capabilities": {
@@ -36,6 +36,7 @@
      "delete": {},
      "fork": {},
      "list": {},
+     "options": {},
      "resume": {},
      "status": {},
      "subagents": {},
@@ -52,23 +53,22 @@
    ]
   },
   "codex": {
-   "init_ms": 2069.815541006392,
-   "new_ms": 33.03104199585505,
-   "ready_ms": 2102.846583002247,
-   "first_turn_ms": 33.24024999164976,
-   "warm_first_chunk_ms": 2.0888329891022295,
-   "warm_turn_ms": 13.704083510674536,
-   "warm_p90_ms": 14.901874994393438,
-   "steps8_ms": 186.63679200108163,
+   "init_ms": 138.13708303496242,
+   "new_ms": 20.312791923061013,
+   "ready_ms": 158.44987495802343,
+   "first_turn_ms": 33.995334059000015,
+   "warm_first_chunk_ms": 6.865624978672713,
+   "warm_turn_ms": 30.19341645995155,
+   "warm_p90_ms": 33.12320890836418,
+   "steps8_ms": 533.3632919937372,
    "steps_ok": true,
-   "second_new_ms": 5.510957998922095,
-   "idle_rss_mb": 246.21875,
-   "processes": 3,
+   "second_new_ms": 36.937625030986965,
+   "idle_rss_mb": 290.03125,
+   "processes": 6,
    "protocol": 1,
    "capabilities": {
     "auth": {
-     "logout": {},
-     "status": {}
+     "logout": {}
     },
     "providers": {},
     "loadSession": true,
@@ -82,13 +82,11 @@
      "close": {},
      "delete": {},
      "fork": {},
-     "options": {},
-     "title": {},
      "additionalDirectories": {},
-     "systemPrompt": {}
+     "subagents": {}
     },
     "mcpCapabilities": {
-     "acp": true,
+     "acp": false,
      "http": true,
      "sse": false
     },
@@ -102,25 +100,24 @@
    ]
   },
   "claude": {
-   "init_ms": 247.2512919921428,
-   "new_ms": 2465.442707994953,
-   "ready_ms": 2712.6939999870956,
-   "first_turn_ms": 57.38787501468323,
-   "warm_first_chunk_ms": 8.561250011553057,
-   "warm_turn_ms": 10.193458496360108,
-   "warm_p90_ms": 11.748042015824467,
-   "steps8_ms": 222.9536660015583,
+   "init_ms": 127.15604098048061,
+   "new_ms": 154.52916698995978,
+   "ready_ms": 281.6852079704404,
+   "first_turn_ms": 44.156125048175454,
+   "warm_first_chunk_ms": 6.821041461080313,
+   "warm_turn_ms": 7.434665982145816,
+   "warm_p90_ms": 9.104917058721185,
+   "steps8_ms": 188.3623329922557,
    "steps_ok": true,
-   "second_new_ms": 122.7648749772925,
-   "idle_rss_mb": 714.140625,
+   "second_new_ms": 140.94399998430163,
+   "idle_rss_mb": 627.671875,
    "processes": 3,
    "protocol": 1,
    "capabilities": {
     "_meta": {
      "claudeCode": {
       "promptQueueing": true
-     },
-     "authStatus": {}
+     }
     },
     "promptCapabilities": {
      "image": true,
@@ -128,12 +125,10 @@
     },
     "mcpCapabilities": {
      "http": true,
-     "sse": true,
-     "acp": true
+     "sse": true
     },
     "auth": {
-     "logout": {},
-     "status": {}
+     "logout": {}
     },
     "providers": {},
     "loadSession": true,
@@ -143,31 +138,24 @@
      "delete": {},
      "fork": {},
      "list": {},
-     "options": {},
      "resume": {},
-     "status": {},
-     "systemPrompt": {
-      "mode": {
-       "override": {}
-      }
-     },
-     "title": {}
+     "subagents": {}
     }
    },
    "auth": []
   },
   "opencode": {
-   "init_ms": 403.7731669959612,
-   "new_ms": 276.61812500446104,
-   "ready_ms": 680.3912920004223,
-   "first_turn_ms": 215.10787497390993,
-   "warm_first_chunk_ms": 10.371979500632733,
-   "warm_turn_ms": 12.091937998775393,
-   "warm_p90_ms": 19.632874988019466,
-   "steps8_ms": 119.5545420050621,
+   "init_ms": 583.2922500558197,
+   "new_ms": 249.92454098537564,
+   "ready_ms": 833.2167910411954,
+   "first_turn_ms": 446.3469999609515,
+   "warm_first_chunk_ms": 22.191145457327366,
+   "warm_turn_ms": 30.096437432803214,
+   "warm_p90_ms": 36.029167007654905,
+   "steps8_ms": 249.6427500154823,
    "steps_ok": true,
-   "second_new_ms": 1.0809160012286156,
-   "idle_rss_mb": 936.75,
+   "second_new_ms": 1.9398749573156238,
+   "idle_rss_mb": 812.59375,
    "processes": 1,
    "protocol": 1,
    "capabilities": {
@@ -195,32 +183,32 @@
    "init_ms": null,
    "new_ms": null,
    "ready_ms": null,
-   "first_turn_ms": 163.60075000557117,
-   "cold_to_first_answer_ms": 165.6245409976691,
-   "warm_first_chunk_ms": 1.4071034966036677,
-   "warm_turn_ms": 1.4520625118166208,
-   "warm_p90_ms": 2.1621670166496187,
-   "steps8_ms": 27.971584000624716,
+   "first_turn_ms": 171.1341249756515,
+   "cold_to_first_answer_ms": 172.78045800048858,
+   "warm_first_chunk_ms": 1.453438017051667,
+   "warm_turn_ms": 1.4972505159676075,
+   "warm_p90_ms": 2.100791083648801,
+   "steps8_ms": 34.95220898184925,
    "steps_ok": true,
    "second_new_ms": null,
-   "idle_rss_mb": 171.28125,
+   "idle_rss_mb": 172.59375,
    "processes": 1,
    "protocol": "pi-rpc"
   }
  },
  {
   "elmee": {
-   "init_ms": 4.192749998765066,
-   "new_ms": 1.7796660249587148,
-   "ready_ms": 5.972416023723781,
-   "first_turn_ms": 1.7483750125393271,
-   "warm_first_chunk_ms": 0.8041455002967268,
-   "warm_turn_ms": 0.836874998640269,
-   "warm_p90_ms": 1.0547910060267895,
-   "steps8_ms": 24.674249987583607,
+   "init_ms": 4.294582991860807,
+   "new_ms": 1.237542019225657,
+   "ready_ms": 5.532125011086464,
+   "first_turn_ms": 1.533208996988833,
+   "warm_first_chunk_ms": 0.8865835261531174,
+   "warm_turn_ms": 0.9623754885978997,
+   "warm_p90_ms": 1.218249904923141,
+   "steps8_ms": 35.12091701850295,
    "steps_ok": true,
-   "second_new_ms": 0.8172920206561685,
-   "idle_rss_mb": 7.359375,
+   "second_new_ms": 1.0449999244883657,
+   "idle_rss_mb": 7.1875,
    "processes": 1,
    "protocol": 1,
    "capabilities": {
@@ -245,6 +233,7 @@
      "delete": {},
      "fork": {},
      "list": {},
+     "options": {},
      "resume": {},
      "status": {},
      "subagents": {},
@@ -261,23 +250,22 @@
    ]
   },
   "codex": {
-   "init_ms": 128.93512498703785,
-   "new_ms": 16.134792007505894,
-   "ready_ms": 145.06991699454375,
-   "first_turn_ms": 21.956583019346,
-   "warm_first_chunk_ms": 2.103104503476061,
-   "warm_turn_ms": 14.233104506274685,
-   "warm_p90_ms": 15.080374985700473,
-   "steps8_ms": 274.0820420149248,
+   "init_ms": 109.09633396659046,
+   "new_ms": 46.52258299756795,
+   "ready_ms": 155.61891696415842,
+   "first_turn_ms": 35.86941701360047,
+   "warm_first_chunk_ms": 6.625958019867539,
+   "warm_turn_ms": 28.90306297922507,
+   "warm_p90_ms": 32.48945903033018,
+   "steps8_ms": 525.0542499125004,
    "steps_ok": true,
-   "second_new_ms": 5.930540995905176,
-   "idle_rss_mb": 282.09375,
-   "processes": 3,
+   "second_new_ms": 35.10420804377645,
+   "idle_rss_mb": 292.59375,
+   "processes": 6,
    "protocol": 1,
    "capabilities": {
     "auth": {
-     "logout": {},
-     "status": {}
+     "logout": {}
     },
     "providers": {},
     "loadSession": true,
@@ -291,13 +279,11 @@
      "close": {},
      "delete": {},
      "fork": {},
-     "options": {},
-     "title": {},
      "additionalDirectories": {},
-     "systemPrompt": {}
+     "subagents": {}
     },
     "mcpCapabilities": {
-     "acp": true,
+     "acp": false,
      "http": true,
      "sse": false
     },
@@ -311,25 +297,24 @@
    ]
   },
   "claude": {
-   "init_ms": 198.7950839975383,
-   "new_ms": 141.47116598905995,
-   "ready_ms": 340.26624998659827,
-   "first_turn_ms": 50.056541978847235,
-   "warm_first_chunk_ms": 8.97779199294746,
-   "warm_turn_ms": 10.856458495254628,
-   "warm_p90_ms": 11.543291999259964,
-   "steps8_ms": 224.47108299820684,
+   "init_ms": 128.18854197394103,
+   "new_ms": 154.75791599601507,
+   "ready_ms": 282.9464579699561,
+   "first_turn_ms": 35.70274997036904,
+   "warm_first_chunk_ms": 6.998791475780308,
+   "warm_turn_ms": 7.808396010659635,
+   "warm_p90_ms": 9.52775008045137,
+   "steps8_ms": 199.949000030756,
    "steps_ok": true,
-   "second_new_ms": 123.69254100485705,
-   "idle_rss_mb": 725.25,
+   "second_new_ms": 142.4792920006439,
+   "idle_rss_mb": 623.453125,
    "processes": 3,
    "protocol": 1,
    "capabilities": {
     "_meta": {
      "claudeCode": {
       "promptQueueing": true
-     },
-     "authStatus": {}
+     }
     },
     "promptCapabilities": {
      "image": true,
@@ -337,12 +322,10 @@
     },
     "mcpCapabilities": {
      "http": true,
-     "sse": true,
-     "acp": true
+     "sse": true
     },
     "auth": {
-     "logout": {},
-     "status": {}
+     "logout": {}
     },
     "providers": {},
     "loadSession": true,
@@ -352,31 +335,24 @@
      "delete": {},
      "fork": {},
      "list": {},
-     "options": {},
      "resume": {},
-     "status": {},
-     "systemPrompt": {
-      "mode": {
-       "override": {}
-      }
-     },
-     "title": {}
+     "subagents": {}
     }
    },
    "auth": []
   },
   "opencode": {
-   "init_ms": 343.6918329971377,
-   "new_ms": 250.2289169933647,
-   "ready_ms": 593.9207499905024,
-   "first_turn_ms": 166.38979097479023,
-   "warm_first_chunk_ms": 9.896416988340206,
-   "warm_turn_ms": 11.973396016401239,
-   "warm_p90_ms": 14.90983398980461,
-   "steps8_ms": 116.05720801162533,
+   "init_ms": 528.0028750421479,
+   "new_ms": 244.63037494570017,
+   "ready_ms": 772.6332499878481,
+   "first_turn_ms": 483.3467500284314,
+   "warm_first_chunk_ms": 24.662750016432256,
+   "warm_turn_ms": 33.75308297108859,
+   "warm_p90_ms": 36.66420793160796,
+   "steps8_ms": 256.8569170543924,
    "steps_ok": true,
-   "second_new_ms": 1.0487910185474902,
-   "idle_rss_mb": 846.484375,
+   "second_new_ms": 1.9948749104514718,
+   "idle_rss_mb": 800.0,
    "processes": 1,
    "protocol": 1,
    "capabilities": {
@@ -404,32 +380,32 @@
    "init_ms": null,
    "new_ms": null,
    "ready_ms": null,
-   "first_turn_ms": 158.2933749887161,
-   "cold_to_first_answer_ms": 160.56820799713023,
-   "warm_first_chunk_ms": 1.3934580056229606,
-   "warm_turn_ms": 1.4417289930861443,
-   "warm_p90_ms": 1.9987080013379455,
-   "steps8_ms": 28.30616699066013,
+   "first_turn_ms": 175.92304199934006,
+   "cold_to_first_answer_ms": 177.92970803566277,
+   "warm_first_chunk_ms": 1.8817504751496017,
+   "warm_turn_ms": 1.9348334753885865,
+   "warm_p90_ms": 2.6146670570597053,
+   "steps8_ms": 37.05424990039319,
    "steps_ok": true,
    "second_new_ms": null,
-   "idle_rss_mb": 171.96875,
+   "idle_rss_mb": 171.9375,
    "processes": 1,
    "protocol": "pi-rpc"
   }
  },
  {
   "elmee": {
-   "init_ms": 4.1857080068439245,
-   "new_ms": 1.7528340104036033,
-   "ready_ms": 5.938542017247528,
-   "first_turn_ms": 1.9547920092009008,
-   "warm_first_chunk_ms": 0.7493335142498836,
-   "warm_turn_ms": 0.777833498432301,
-   "warm_p90_ms": 0.9361660049762577,
-   "steps8_ms": 23.465874983230606,
+   "init_ms": 5.116958054713905,
+   "new_ms": 1.262041972950101,
+   "ready_ms": 6.379000027664006,
+   "first_turn_ms": 1.4367919648066163,
+   "warm_first_chunk_ms": 0.8228545193560421,
+   "warm_turn_ms": 0.8769375272095203,
+   "warm_p90_ms": 1.2177920434623957,
+   "steps8_ms": 33.348833094350994,
    "steps_ok": true,
-   "second_new_ms": 0.7700829883106053,
-   "idle_rss_mb": 7.34375,
+   "second_new_ms": 0.8710410911589861,
+   "idle_rss_mb": 7.21875,
    "processes": 1,
    "protocol": 1,
    "capabilities": {
@@ -454,6 +430,7 @@
      "delete": {},
      "fork": {},
      "list": {},
+     "options": {},
      "resume": {},
      "status": {},
      "subagents": {},
@@ -470,23 +447,22 @@
    ]
   },
   "codex": {
-   "init_ms": 128.50316599360667,
-   "new_ms": 15.558249986497685,
-   "ready_ms": 144.06141598010436,
-   "first_turn_ms": 22.51462498679757,
-   "warm_first_chunk_ms": 2.1116040006745607,
-   "warm_turn_ms": 14.181999998982064,
-   "warm_p90_ms": 14.709083014167845,
-   "steps8_ms": 270.99091702257283,
+   "init_ms": 113.36850002408028,
+   "new_ms": 43.98900002706796,
+   "ready_ms": 157.35750005114824,
+   "first_turn_ms": 36.621332983486354,
+   "warm_first_chunk_ms": 6.150853994768113,
+   "warm_turn_ms": 26.140583504457027,
+   "warm_p90_ms": 30.878916033543646,
+   "steps8_ms": 515.5567500041798,
    "steps_ok": true,
-   "second_new_ms": 5.7511669874656945,
-   "idle_rss_mb": 251.234375,
-   "processes": 3,
+   "second_new_ms": 35.7869170838967,
+   "idle_rss_mb": 301.609375,
+   "processes": 7,
    "protocol": 1,
    "capabilities": {
     "auth": {
-     "logout": {},
-     "status": {}
+     "logout": {}
     },
     "providers": {},
     "loadSession": true,
@@ -500,13 +476,11 @@
      "close": {},
      "delete": {},
      "fork": {},
-     "options": {},
-     "title": {},
      "additionalDirectories": {},
-     "systemPrompt": {}
+     "subagents": {}
     },
     "mcpCapabilities": {
-     "acp": true,
+     "acp": false,
      "http": true,
      "sse": false
     },
@@ -520,25 +494,24 @@
    ]
   },
   "claude": {
-   "init_ms": 198.4785000095144,
-   "new_ms": 139.45695798611268,
-   "ready_ms": 337.9354579956271,
-   "first_turn_ms": 48.83049998898059,
-   "warm_first_chunk_ms": 9.06445799046196,
-   "warm_turn_ms": 10.491520995856263,
-   "warm_p90_ms": 11.260875005973503,
-   "steps8_ms": 224.34845799580216,
+   "init_ms": 127.06062500365078,
+   "new_ms": 146.80420910008252,
+   "ready_ms": 273.8648341037333,
+   "first_turn_ms": 35.54008295759559,
+   "warm_first_chunk_ms": 6.522791984025389,
+   "warm_turn_ms": 7.475208432879299,
+   "warm_p90_ms": 9.232542011886835,
+   "steps8_ms": 204.711833037436,
    "steps_ok": true,
-   "second_new_ms": 121.43587501486763,
-   "idle_rss_mb": 705.0,
+   "second_new_ms": 143.57129205018282,
+   "idle_rss_mb": 630.078125,
    "processes": 3,
    "protocol": 1,
    "capabilities": {
     "_meta": {
      "claudeCode": {
       "promptQueueing": true
-     },
-     "authStatus": {}
+     }
     },
     "promptCapabilities": {
      "image": true,
@@ -546,12 +519,10 @@
     },
     "mcpCapabilities": {
      "http": true,
-     "sse": true,
-     "acp": true
+     "sse": true
     },
     "auth": {
-     "logout": {},
-     "status": {}
+     "logout": {}
     },
     "providers": {},
     "loadSession": true,
@@ -561,31 +532,24 @@
      "delete": {},
      "fork": {},
      "list": {},
-     "options": {},
      "resume": {},
-     "status": {},
-     "systemPrompt": {
-      "mode": {
-       "override": {}
-      }
-     },
-     "title": {}
+     "subagents": {}
     }
    },
    "auth": []
   },
   "opencode": {
-   "init_ms": 345.90375001425855,
-   "new_ms": 247.60529198101722,
-   "ready_ms": 593.5090419952758,
-   "first_turn_ms": 160.57950002141297,
-   "warm_first_chunk_ms": 9.96181249502115,
-   "warm_turn_ms": 11.988708502030931,
-   "warm_p90_ms": 16.987792012514547,
-   "steps8_ms": 109.18954201042652,
+   "init_ms": 508.1009999848902,
+   "new_ms": 233.34979207720608,
+   "ready_ms": 741.4507920620963,
+   "first_turn_ms": 662.6137919956818,
+   "warm_first_chunk_ms": 23.474708490539342,
+   "warm_turn_ms": 31.580458511598408,
+   "warm_p90_ms": 36.42020805273205,
+   "steps8_ms": 259.7420410020277,
    "steps_ok": true,
-   "second_new_ms": 1.1939170071855187,
-   "idle_rss_mb": 840.21875,
+   "second_new_ms": 2.164707984775305,
+   "idle_rss_mb": 798.46875,
    "processes": 1,
    "protocol": 1,
    "capabilities": {
@@ -613,32 +577,32 @@
    "init_ms": null,
    "new_ms": null,
    "ready_ms": null,
-   "first_turn_ms": 156.88658400904387,
-   "cold_to_first_answer_ms": 158.71591700124554,
-   "warm_first_chunk_ms": 1.4735000004293397,
-   "warm_turn_ms": 1.5197920001810417,
-   "warm_p90_ms": 1.9685419974848628,
-   "steps8_ms": 27.451166999526322,
+   "first_turn_ms": 172.24695801269263,
+   "cold_to_first_answer_ms": 174.57358306273818,
+   "warm_first_chunk_ms": 1.5929584624245763,
+   "warm_turn_ms": 1.6463749925605953,
+   "warm_p90_ms": 2.9553339118137956,
+   "steps8_ms": 36.49062500335276,
    "steps_ok": true,
    "second_new_ms": null,
-   "idle_rss_mb": 169.640625,
+   "idle_rss_mb": 173.296875,
    "processes": 1,
    "protocol": "pi-rpc"
   }
  },
  {
   "elmee": {
-   "init_ms": 4.041790991323069,
-   "new_ms": 1.7004999972414225,
-   "ready_ms": 5.742290988564491,
-   "first_turn_ms": 1.7983750149141997,
-   "warm_first_chunk_ms": 0.7499164930777624,
-   "warm_turn_ms": 0.7818954909453169,
-   "warm_p90_ms": 0.934209005208686,
-   "steps8_ms": 23.301167006138712,
+   "init_ms": 4.932750016450882,
+   "new_ms": 1.3130420120432973,
+   "ready_ms": 6.245792028494179,
+   "first_turn_ms": 1.7340830527245998,
+   "warm_first_chunk_ms": 0.8865415002219379,
+   "warm_turn_ms": 0.9269164875149727,
+   "warm_p90_ms": 1.1380830546841025,
+   "steps8_ms": 34.31912499945611,
    "steps_ok": true,
-   "second_new_ms": 0.7884170045144856,
-   "idle_rss_mb": 7.328125,
+   "second_new_ms": 0.9529580129310489,
+   "idle_rss_mb": 7.140625,
    "processes": 1,
    "protocol": 1,
    "capabilities": {
@@ -663,6 +627,7 @@
      "delete": {},
      "fork": {},
      "list": {},
+     "options": {},
      "resume": {},
      "status": {},
      "subagents": {},
@@ -679,23 +644,22 @@
    ]
   },
   "codex": {
-   "init_ms": 129.4799589959439,
-   "new_ms": 15.793625003425404,
-   "ready_ms": 145.2735839993693,
-   "first_turn_ms": 21.386833977885544,
-   "warm_first_chunk_ms": 2.0712294935947284,
-   "warm_turn_ms": 14.293125495896675,
-   "warm_p90_ms": 15.643291000742465,
-   "steps8_ms": 274.90199997555465,
+   "init_ms": 113.56862506363541,
+   "new_ms": 43.508333968929946,
+   "ready_ms": 157.07695903256536,
+   "first_turn_ms": 31.470791902393103,
+   "warm_first_chunk_ms": 6.572874961420894,
+   "warm_turn_ms": 28.183312038891017,
+   "warm_p90_ms": 31.722125015221536,
+   "steps8_ms": 521.333625074476,
    "steps_ok": true,
-   "second_new_ms": 5.589792010141537,
-   "idle_rss_mb": 239.6875,
-   "processes": 2,
+   "second_new_ms": 32.13066596072167,
+   "idle_rss_mb": 265.53125,
+   "processes": 3,
    "protocol": 1,
    "capabilities": {
     "auth": {
-     "logout": {},
-     "status": {}
+     "logout": {}
     },
     "providers": {},
     "loadSession": true,
@@ -709,13 +673,11 @@
      "close": {},
      "delete": {},
      "fork": {},
-     "options": {},
-     "title": {},
      "additionalDirectories": {},
-     "systemPrompt": {}
+     "subagents": {}
     },
     "mcpCapabilities": {
-     "acp": true,
+     "acp": false,
      "http": true,
      "sse": false
     },
@@ -729,25 +691,24 @@
    ]
   },
   "claude": {
-   "init_ms": 193.83441700483672,
-   "new_ms": 141.79699998931028,
-   "ready_ms": 335.631416994147,
-   "first_turn_ms": 48.91516698990017,
-   "warm_first_chunk_ms": 8.771729510044679,
-   "warm_turn_ms": 10.37489548616577,
-   "warm_p90_ms": 11.533250013599172,
-   "steps8_ms": 223.1308330083266,
+   "init_ms": 132.56399997044355,
+   "new_ms": 157.46320807375014,
+   "ready_ms": 290.0272080441937,
+   "first_turn_ms": 36.47333395201713,
+   "warm_first_chunk_ms": 6.645917019341141,
+   "warm_turn_ms": 7.441812544129789,
+   "warm_p90_ms": 10.04958397243172,
+   "steps8_ms": 211.02045907173306,
    "steps_ok": true,
-   "second_new_ms": 123.45487502170727,
-   "idle_rss_mb": 708.140625,
+   "second_new_ms": 147.3437499953434,
+   "idle_rss_mb": 625.015625,
    "processes": 3,
    "protocol": 1,
    "capabilities": {
     "_meta": {
      "claudeCode": {
       "promptQueueing": true
-     },
-     "authStatus": {}
+     }
     },
     "promptCapabilities": {
      "image": true,
@@ -755,12 +716,10 @@
     },
     "mcpCapabilities": {
      "http": true,
-     "sse": true,
-     "acp": true
+     "sse": true
     },
     "auth": {
-     "logout": {},
-     "status": {}
+     "logout": {}
     },
     "providers": {},
     "loadSession": true,
@@ -770,31 +729,24 @@
      "delete": {},
      "fork": {},
      "list": {},
-     "options": {},
      "resume": {},
-     "status": {},
-     "systemPrompt": {
-      "mode": {
-       "override": {}
-      }
-     },
-     "title": {}
+     "subagents": {}
     }
    },
    "auth": []
   },
   "opencode": {
-   "init_ms": 343.76870800042525,
-   "new_ms": 249.76362500456162,
-   "ready_ms": 593.5323330049869,
-   "first_turn_ms": 176.23304098378867,
-   "warm_first_chunk_ms": 10.488457992323674,
-   "warm_turn_ms": 12.349375014309771,
-   "warm_p90_ms": 15.996083006029949,
-   "steps8_ms": 117.39704202045687,
+   "init_ms": 529.204040998593,
+   "new_ms": 266.1942499689758,
+   "ready_ms": 795.3982909675688,
+   "first_turn_ms": 479.6565839787945,
+   "warm_first_chunk_ms": 25.555833475664258,
+   "warm_turn_ms": 35.74943798594177,
+   "warm_p90_ms": 39.208624977618456,
+   "steps8_ms": 255.23941707797348,
    "steps_ok": true,
-   "second_new_ms": 1.1440000089351088,
-   "idle_rss_mb": 846.265625,
+   "second_new_ms": 4.943749983794987,
+   "idle_rss_mb": 806.1875,
    "processes": 1,
    "protocol": 1,
    "capabilities": {
@@ -822,32 +774,32 @@
    "init_ms": null,
    "new_ms": null,
    "ready_ms": null,
-   "first_turn_ms": 160.16170801594853,
-   "cold_to_first_answer_ms": 162.62533399276435,
-   "warm_first_chunk_ms": 1.3800209999317303,
-   "warm_turn_ms": 1.4325414958875626,
-   "warm_p90_ms": 1.822416001232341,
-   "steps8_ms": 27.45454100659117,
+   "first_turn_ms": 261.28658396191895,
+   "cold_to_first_answer_ms": 270.6210420001298,
+   "warm_first_chunk_ms": 3.9567715139128268,
+   "warm_turn_ms": 4.237937508150935,
+   "warm_p90_ms": 5.8847080217674375,
+   "steps8_ms": 94.02241604402661,
    "steps_ok": true,
    "second_new_ms": null,
-   "idle_rss_mb": 171.703125,
+   "idle_rss_mb": 177.84375,
    "processes": 1,
    "protocol": "pi-rpc"
   }
  },
  {
   "elmee": {
-   "init_ms": 3.8733330147806555,
-   "new_ms": 1.6622499970253557,
-   "ready_ms": 5.535583011806011,
-   "first_turn_ms": 1.83408401790075,
-   "warm_first_chunk_ms": 0.7288749911822379,
-   "warm_turn_ms": 0.7594789931317791,
-   "warm_p90_ms": 0.8800410141702741,
-   "steps8_ms": 23.521750001236796,
+   "init_ms": 4.378624958917499,
+   "new_ms": 1.2871670769527555,
+   "ready_ms": 5.665792035870254,
+   "first_turn_ms": 1.5700829681009054,
+   "warm_first_chunk_ms": 0.7661665440537035,
+   "warm_turn_ms": 0.7971250452101231,
+   "warm_p90_ms": 0.9522499749436975,
+   "steps8_ms": 35.84045800380409,
    "steps_ok": true,
-   "second_new_ms": 0.8215000270865858,
-   "idle_rss_mb": 7.4375,
+   "second_new_ms": 1.1672499822452664,
+   "idle_rss_mb": 7.15625,
    "processes": 1,
    "protocol": 1,
    "capabilities": {
@@ -872,6 +824,7 @@
      "delete": {},
      "fork": {},
      "list": {},
+     "options": {},
      "resume": {},
      "status": {},
      "subagents": {},
@@ -888,23 +841,22 @@
    ]
   },
   "codex": {
-   "init_ms": 129.1749170050025,
-   "new_ms": 15.898207988357171,
-   "ready_ms": 145.07312499335967,
-   "first_turn_ms": 21.935124997980893,
-   "warm_first_chunk_ms": 2.1800414979225025,
-   "warm_turn_ms": 14.373979007359594,
-   "warm_p90_ms": 15.421583026181906,
-   "steps8_ms": 267.379124998115,
+   "init_ms": 113.43899997882545,
+   "new_ms": 43.75379206612706,
+   "ready_ms": 157.1927920449525,
+   "first_turn_ms": 36.20620793662965,
+   "warm_first_chunk_ms": 7.048291503451765,
+   "warm_turn_ms": 30.550583032891154,
+   "warm_p90_ms": 33.374874969013035,
+   "steps8_ms": 564.0426250174642,
    "steps_ok": true,
-   "second_new_ms": 5.139250017236918,
-   "idle_rss_mb": 243.265625,
-   "processes": 2,
+   "second_new_ms": 38.92604203429073,
+   "idle_rss_mb": 264.359375,
+   "processes": 4,
    "protocol": 1,
    "capabilities": {
     "auth": {
-     "logout": {},
-     "status": {}
+     "logout": {}
     },
     "providers": {},
     "loadSession": true,
@@ -918,13 +870,11 @@
      "close": {},
      "delete": {},
      "fork": {},
-     "options": {},
-     "title": {},
      "additionalDirectories": {},
-     "systemPrompt": {}
+     "subagents": {}
     },
     "mcpCapabilities": {
-     "acp": true,
+     "acp": false,
      "http": true,
      "sse": false
     },
@@ -938,25 +888,24 @@
    ]
   },
   "claude": {
-   "init_ms": 193.2786660036072,
-   "new_ms": 144.48887499747798,
-   "ready_ms": 337.7675410010852,
-   "first_turn_ms": 50.36470800405368,
-   "warm_first_chunk_ms": 8.78560398996342,
-   "warm_turn_ms": 10.171583999181166,
-   "warm_p90_ms": 11.278124991804361,
-   "steps8_ms": 223.61129100318067,
+   "init_ms": 163.39800006244332,
+   "new_ms": 218.18116691429168,
+   "ready_ms": 381.579166976735,
+   "first_turn_ms": 55.70012493990362,
+   "warm_first_chunk_ms": 9.944021003320813,
+   "warm_turn_ms": 11.416479537729174,
+   "warm_p90_ms": 15.091832960024476,
+   "steps8_ms": 297.41849994752556,
    "steps_ok": true,
-   "second_new_ms": 121.88837499707006,
-   "idle_rss_mb": 707.0625,
+   "second_new_ms": 179.3649160536006,
+   "idle_rss_mb": 618.609375,
    "processes": 3,
    "protocol": 1,
    "capabilities": {
     "_meta": {
      "claudeCode": {
       "promptQueueing": true
-     },
-     "authStatus": {}
+     }
     },
     "promptCapabilities": {
      "image": true,
@@ -964,12 +913,10 @@
     },
     "mcpCapabilities": {
      "http": true,
-     "sse": true,
-     "acp": true
+     "sse": true
     },
     "auth": {
-     "logout": {},
-     "status": {}
+     "logout": {}
     },
     "providers": {},
     "loadSession": true,
@@ -979,31 +926,24 @@
      "delete": {},
      "fork": {},
      "list": {},
-     "options": {},
      "resume": {},
-     "status": {},
-     "systemPrompt": {
-      "mode": {
-       "override": {}
-      }
-     },
-     "title": {}
+     "subagents": {}
     }
    },
    "auth": []
   },
   "opencode": {
-   "init_ms": 351.52745799859986,
-   "new_ms": 368.14866701024584,
-   "ready_ms": 719.6761250088457,
-   "first_turn_ms": 175.92812501243316,
-   "warm_first_chunk_ms": 10.962458502035588,
-   "warm_turn_ms": 12.75702050770633,
-   "warm_p90_ms": 19.554916012566537,
-   "steps8_ms": 138.17408302566037,
+   "init_ms": 641.4598339470103,
+   "new_ms": 581.2040410237387,
+   "ready_ms": 1222.663874970749,
+   "first_turn_ms": 634.8120840266347,
+   "warm_first_chunk_ms": 44.565958029124886,
+   "warm_turn_ms": 54.5243329834193,
+   "warm_p90_ms": 67.60337494779378,
+   "steps8_ms": 234.53450005035847,
    "steps_ok": true,
-   "second_new_ms": 1.6314169915858656,
-   "idle_rss_mb": 1038.0,
+   "second_new_ms": 1.7152500804513693,
+   "idle_rss_mb": 1018.140625,
    "processes": 1,
    "protocol": 1,
    "capabilities": {
@@ -1031,15 +971,15 @@
    "init_ms": null,
    "new_ms": null,
    "ready_ms": null,
-   "first_turn_ms": 163.68354199221358,
-   "cold_to_first_answer_ms": 165.57070802082308,
-   "warm_first_chunk_ms": 1.3570830051321536,
-   "warm_turn_ms": 1.403937509167008,
-   "warm_p90_ms": 1.8566249927971512,
-   "steps8_ms": 28.153666004072875,
+   "first_turn_ms": 161.83704196009785,
+   "cold_to_first_answer_ms": 163.54616708122194,
+   "warm_first_chunk_ms": 1.6061040805652738,
+   "warm_turn_ms": 1.6600830131210387,
+   "warm_p90_ms": 2.084749983623624,
+   "steps8_ms": 31.426541041582823,
    "steps_ok": true,
    "second_new_ms": null,
-   "idle_rss_mb": 171.5625,
+   "idle_rss_mb": 175.828125,
    "processes": 1,
    "protocol": "pi-rpc"
   }
