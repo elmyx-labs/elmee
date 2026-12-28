@@ -1,6 +1,9 @@
 <h1 align="center"><img src="assets/elmee-logo.svg" alt="elmee logo" width="250"></h1>
 
-[![CI](https://github.com/bes-dev/elmee/actions/workflows/ci.yml/badge.svg)](https://github.com/bes-dev/elmee/actions/workflows/ci.yml)
+[![CI](https://github.com/elmyx-labs/elmee/actions/workflows/ci.yml/badge.svg)](https://github.com/elmyx-labs/elmee/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/elmyx-labs/elmee)](https://github.com/elmyx-labs/elmee/releases)
+[![npm](https://img.shields.io/npm/v/@elmyx-labs/elmee)](https://www.npmjs.com/package/@elmyx-labs/elmee)
+[![crates.io](https://img.shields.io/crates/v/elmee)](https://crates.io/crates/elmee)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
 **A 3.7 MB native agent engine — use it as your terminal coding agent, or build custom harnesses on top of it in any language.**
@@ -42,7 +45,7 @@ All five harnesses were measured against the same instant local stub in
 interleaved runs (`N = 15` headless, `5 × 20` warm embedded server runs,
 `15/15` and `5/5` verified tool completions across all five). The scripts,
 method and raw results are in [`benchmarks/harnesses`](benchmarks/harnesses)
-(elmee 0.3.5, pi 1.4.0, OpenCode 1.18.29, Codex 0.180.0, Claude Code 2.1.358;
+(elmee 0.3.6, pi 1.4.0, OpenCode 1.18.29, Codex 0.180.0, Claude Code 2.1.358;
 Apple M4 Max).
 
 ## Philosophy: compose around the kernel, not inside it
@@ -90,16 +93,32 @@ Read the full rationale in [docs/philosophy.md](docs/philosophy.md).
 
 ## Install
 
-From source, with Rust 1.89 or newer:
+One command downloads the prebuilt binary from GitHub Releases, verifies its
+SHA-256 checksum, and installs it to `~/.local/bin` (macOS and Linux, x86_64 and
+arm64):
 
 ```sh
-cargo install --git https://github.com/bes-dev/elmee --locked elmee
+curl -fsSL https://raw.githubusercontent.com/elmyx-labs/elmee/main/install.sh | sh
 ```
 
-Tagged releases are published as checksummed archives for Linux (x86_64 and
-aarch64, each as a glibc build and as a statically linked musl build — the one
-to put in a container or ship inside another product) and macOS (Intel and
-Apple Silicon), with an SPDX SBOM.
+Or with npm or Cargo:
+
+```sh
+npm install -g @elmyx-labs/elmee          # prebuilt platform binary
+cargo install --locked elmee              # from crates.io (Rust 1.89+)
+```
+
+Or directly from git:
+
+```sh
+cargo install --git https://github.com/elmyx-labs/elmee --locked elmee
+```
+
+`ELMEE_INSTALL_DIR` changes the installer destination and
+`ELMEE_INSTALL_VERSION=v0.3.6` pins a release. Tagged releases also ship
+checksummed tarballs for Linux (x86_64 and aarch64, glibc and static musl) and
+macOS (Intel and Apple Silicon) with SPDX SBOMs and build provenance
+attestations.
 
 elmee runs on Unix. File locks and process groups are what it is built on, and
 Windows is not supported.
