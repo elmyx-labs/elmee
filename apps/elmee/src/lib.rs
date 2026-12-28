@@ -14,8 +14,12 @@ use elmee_plugin_project::{context, hooks::Hooks};
 use elmee_plugin_provider::{MultiProvider, registry};
 use elmee_plugin_tools::tools::ToolSet;
 
-#[tokio::main(flavor = "current_thread")]
-pub async fn run() -> i32 {
+/// Run the stock coding agent.
+///
+/// Purely local commands (`--version`, `--help`, `notify`, `logout`) finish
+/// synchronously without booting a Tokio runtime, keeping CLI hooks and
+/// external notification triggers down to bare process-startup cost.
+pub fn run() -> i32 {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match config::top_level_meta(&argv) {
         Some("version") => {
@@ -28,10 +32,30 @@ pub async fn run() -> i32 {
         }
         _ => {}
     }
+    if let Some(answer) = command::dispatch_sync(&argv) {
+        return match answer {
+            Ok(code) => code,
+            Err(error) => {
+                elmee_core::diagnostic!("elmee: {error}");
+                1
+            }
+        };
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            elmee_core::diagnostic!("elmee: cannot start runtime: {error}");
+            return 1;
+        }
+    };
+    runtime.block_on(run_async(argv))
+}
+
+async fn run_async(argv: Vec<String>) -> i32 {
     let local = tokio::task::LocalSet::new();
     let code = local
         .run_until(async {
-            match start().await {
+            match start(argv).await {
                 Ok(code) => code,
                 Err(error) => {
                     elmee_core::diagnostic!("elmee: {error}");
@@ -54,8 +78,7 @@ pub async fn run() -> i32 {
 /// A subcommand answers and exits. Everything else is a run: assemble an agent
 /// out of the command line and the machine's configuration, then hand it to a
 /// frontend, which decides only how long to stay.
-async fn start() -> Result<i32> {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+async fn start(argv: Vec<String>) -> Result<i32> {
     if let Some(answer) = command::dispatch(&argv).await {
         return answer;
     }

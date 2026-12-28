@@ -7,9 +7,8 @@
 
 use elmee_core::{Error, Result};
 
-/// `Some` when the arguments named a subcommand, whatever it then answered.
-pub async fn dispatch(argv: &[String]) -> Option<Result<i32>> {
-    let flag = |name: &str| argv.iter().any(|arg| arg == name);
+/// Subcommands that do pure local I/O and need no async runtime.
+pub fn dispatch_sync(argv: &[String]) -> Option<Result<i32>> {
     Some(match argv.first()?.as_str() {
         #[cfg(feature = "agents")]
         "notify" => crate::notify::notify(argv),
@@ -17,8 +16,16 @@ pub async fn dispatch(argv: &[String]) -> Option<Result<i32>> {
         "notify" => {
             Err(Error::Config("this build runs no project mesh, so there is nobody to notify".into()))
         }
-        "login" => login(argv.get(1)).await,
         "logout" => logout(argv.get(1)),
+        _ => return None,
+    })
+}
+
+/// `Some` when the arguments named an async subcommand, whatever it then answered.
+pub async fn dispatch(argv: &[String]) -> Option<Result<i32>> {
+    let flag = |name: &str| argv.iter().any(|arg| arg == name);
+    Some(match argv.first()?.as_str() {
+        "login" => login(argv.get(1)).await,
         _ if flag("--list-models") => list_models(argv).await,
         _ => return None,
     })

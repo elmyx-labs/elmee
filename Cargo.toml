@@ -15,6 +15,7 @@ license = "Apache-2.0"
 repository = "https://github.com/bes-dev/elmee"
 
 [profile.release]
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 panic = "abort"

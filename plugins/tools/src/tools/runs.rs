@@ -267,6 +267,31 @@ pub fn end(cwd: &Path, ids: &[String]) {
     });
 }
 
+/// Completed runs in `cwd` whose exit sentinel exists: checks `.exit` files
+/// first so periodic host polling parses zero JSON records while runs are idle
+/// or still executing.
+pub fn finished(cwd: &Path) -> Vec<(Run, i32)> {
+    finished_in(&directory(cwd))
+}
+
+fn finished_in(base: &Path) -> Vec<(Run, i32)> {
+    let Ok(entries) = fs::read_dir(base) else { return Vec::new() };
+    let mut done = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.extension().is_some_and(|ext| ext == "exit") {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
+        let Some(code) = outcome_in(base, id) else { continue };
+        let Ok(data) = fs::read(record_path_in(base, id)) else { continue };
+        let Ok(run) = serde_json::from_slice::<Run>(&data) else { continue };
+        done.push((run, code));
+    }
+    done.sort_by_key(|(run, _)| run.started);
+    done
+}
+
 fn list_in(base: &Path) -> Vec<Run> {
     let Ok(entries) = fs::read_dir(base) else { return Vec::new() };
     let mut runs: Vec<Run> = entries
@@ -616,7 +641,6 @@ async fn spool(
         }
         log.write_all(&chunk).await?;
         length += chunk.len() as u64;
-        log.flush().await?;
     }
     Ok(())
 }

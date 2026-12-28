@@ -205,8 +205,7 @@ pub(crate) fn request_id(request: &InteractionRequest) -> &str {
 /// carries the output the command left behind.
 pub(crate) fn finished_runs(cwd: &Path, reported: &mut HashSet<String>) -> Vec<BackgroundEvent> {
     let mut events = Vec::new();
-    for run in elmee_plugin_tools::runs::list(cwd) {
-        let Some(code) = elmee_plugin_tools::runs::outcome(cwd, &run.id) else { continue };
+    for (run, code) in elmee_plugin_tools::runs::finished(cwd) {
         if !reported.insert(run.id.clone()) {
             continue;
         }
