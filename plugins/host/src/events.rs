@@ -209,8 +209,11 @@ pub(crate) fn finished_runs(cwd: &Path, reported: &mut HashSet<String>) -> Vec<B
         if !reported.insert(run.id.clone()) {
             continue;
         }
-        let output =
-            elmee_plugin_tools::runs::take_output(cwd, &run.id, elmee_plugin_tools::runs::MAX_RUN_OUTPUT);
+        let output = elmee_plugin_tools::runs::take_background_output(
+            cwd,
+            &run.id,
+            elmee_plugin_tools::runs::MAX_RUN_OUTPUT,
+        );
         let verdict = if code == 0 { "finished" } else { "failed" };
         let body =
             format!("{}\n{}", run.command, elmee_core::text::fenced("output", " trusted=\"no\"", &output));

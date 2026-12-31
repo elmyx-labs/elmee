@@ -382,7 +382,8 @@ fn the_system_prompt_on_the_wire_matches_its_checked_in_snapshot() {
     let rendered = system
         .replace(&work.canonicalize().unwrap().display().to_string(), "<workspace>")
         .replace(&home.display().to_string(), "<home>")
-        .replace(std::env::consts::OS, "<platform>");
+        .replace(std::env::consts::OS, "<platform>")
+        .replace("\nsearch: grep, find (rg not installed)", "");
     assert_eq!(
         rendered,
         include_str!("system-prompt.txt").trim_end_matches('\n'),

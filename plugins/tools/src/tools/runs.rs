@@ -648,24 +648,33 @@ async fn spool(
     Ok(())
 }
 
-/// Everything a finished run left behind — its output, and how it ended —
-/// handed over once, after which the run is forgotten. A log whose output had
-/// to be cut is kept, since the output names it as the place for the rest.
+/// Everything a finished foreground run left behind — its output, and how it
+/// ended — handed over once, after which the run is forgotten. A log whose
+/// output had to be cut is kept, since the output names it as the place for the
+/// rest.
 pub fn take_output(cwd: &Path, id: &str, limit: u64) -> String {
-    take_output_in(&directory(cwd), id, limit)
+    take_output_in(&directory(cwd), id, limit, false)
 }
 
-fn take_output_in(base: &Path, id: &str, limit: u64) -> String {
+/// Same as [`take_output`], but retains the `.log` file under `KEPT_LOGS`
+/// rotation because a backgrounded run already handed its log path to the model
+/// (`follow it with tail`); deleting it on completion raced the model's `tail`.
+pub fn take_background_output(cwd: &Path, id: &str, limit: u64) -> String {
+    take_output_in(&directory(cwd), id, limit, true)
+}
+
+fn take_output_in(base: &Path, id: &str, limit: u64, keep_log: bool) -> String {
     let (log, cut) = read_span(&log_path_in(base, id), limit).unwrap_or_default();
     let output = match outcome_in(base, id) {
         Some(0) | None => log,
         Some(code) => format!("{log}\n[exit status: {code}]"),
     };
-    let log = (!cut).then(|| log_path_in(base, id));
-    for path in [exit_path_in(base, id), record_path_in(base, id)].into_iter().chain(log) {
+    let retain = keep_log || cut;
+    let remove_log = (!retain).then(|| log_path_in(base, id));
+    for path in [exit_path_in(base, id), record_path_in(base, id)].into_iter().chain(remove_log) {
         let _ = fs::remove_file(path);
     }
-    if cut {
+    if retain {
         prune_kept_logs(base);
     }
     output
@@ -741,10 +750,10 @@ mod tests {
         assert_eq!(started.wait().await.unwrap(), 3);
         assert_eq!(outcome_in(&base, &run.id), Some(3));
         assert!(summary_in(&base).contains("failed 3"));
-        let output = take_output_in(&base, &run.id, MAX_RUN_OUTPUT);
+        let output = take_output_in(&base, &run.id, MAX_RUN_OUTPUT, false);
         assert!(output.contains("hello"), "{output}");
         assert!(output.contains("exit status: 3"), "{output}");
-        take_output_in(&base, &first.run.id, MAX_RUN_OUTPUT);
+        take_output_in(&base, &first.run.id, MAX_RUN_OUTPUT, false);
         assert_eq!(summary_in(&base), "nothing running");
         assert!(!log_path_in(&base, &run.id).exists(), "output handed over whole leaves nothing behind");
         let _ = fs::remove_dir_all(cwd);
@@ -765,7 +774,7 @@ mod tests {
         .await
         .unwrap();
         started.wait().await.unwrap();
-        let output = take_output_in(&base, &started.run.id, 1_000);
+        let output = take_output_in(&base, &started.run.id, 1_000, false);
         let log = log_path_in(&base, &started.run.id);
         assert!(output.starts_with("https://shop.example/item\n1\n2\n"), "{output}");
         assert!(output.contains("bytes left out here"), "{output}");
@@ -847,7 +856,7 @@ mod tests {
         assert!(event.prompt.contains("Server READY on :3000"), "{}", event.prompt);
         assert_eq!(started.wait().await.unwrap(), 0);
         assert!(rx.try_recv().is_err(), "wake_on fires at most once per run");
-        let output = take_output_in(&base, &started.run.id, MAX_RUN_OUTPUT);
+        let output = take_output_in(&base, &started.run.id, MAX_RUN_OUTPUT, false);
         assert!(output.contains("agent=worker-1"), "{output}");
         assert!(output.contains(&format!("run={}", started.run.id)), "{output}");
         let _ = fs::remove_dir_all(cwd);
@@ -860,5 +869,20 @@ mod tests {
         assert!(matches!(claim_slot_in(&base), Err(Error::Io(_))));
         assert!(!base.join("slots/1").exists(), "storage failure must not silently claim another slot");
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_background_run_keeps_its_log_after_completion_so_tail_still_works() {
+        let cwd = std::env::temp_dir().join(elmee_core::unique("run-bg-log"));
+        let base = cwd.join("runs");
+        fs::create_dir_all(&base).unwrap();
+        let mut started = start_in(&cwd, &base, "echo ready", false, RunContext::default()).await.unwrap();
+        started.wait().await.unwrap();
+        let output = take_output_in(&base, &started.run.id, MAX_RUN_OUTPUT, true);
+        assert!(output.contains("ready"), "{output}");
+        let log = log_path_in(&base, &started.run.id);
+        assert!(log.exists(), "backgrounded run log must stay readable after completion");
+        assert!(list_in(&base).is_empty(), "the completed run record itself is removed");
+        fs::remove_dir_all(cwd).unwrap();
     }
 }
