@@ -57,7 +57,10 @@ impl Workspace {
     pub(super) fn creation_target(&self, path: &str) -> Result<PathBuf> {
         let target = self.resolve(path)?;
         if target.symlink_metadata().is_ok() {
-            return Err(Error::Tool(format!("{path} already exists; update it instead of adding it")));
+            return Err(Error::Tool(format!(
+                "{path} already exists; update it instead of adding it \
+                 (or delete then add it in one patch to replace it whole)"
+            )));
         }
         Ok(target)
     }

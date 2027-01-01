@@ -860,3 +860,63 @@ async fn an_out_of_order_hunk_reports_the_earlier_line_number() {
     );
     cleanup(&root);
 }
+
+#[tokio::test]
+async fn duplicate_match_errors_report_line_numbers_and_context_in_patch_and_batch() {
+    let root = std::env::temp_dir().join(elmee_core::unique("patch-dups"));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("lib.rs"), "fn alpha() {\n    same();\n}\nfn beta() {\n    same();\n}\n").unwrap();
+    let mut tools = ToolSet::discover(root.clone()).unwrap();
+
+    let (patch_out, patch_ok) = tools
+        .execute(&patching(
+            "0",
+            "*** Begin Patch\n*** Update File: lib.rs\n-    same();\n+    new();\n*** End Patch",
+        ))
+        .await;
+    assert!(!patch_ok, "{patch_out}");
+    assert!(
+        patch_out.contains("at lines 2, 5")
+            && patch_out.contains("fn alpha()")
+            && patch_out.contains("fn beta()"),
+        "{patch_out}"
+    );
+
+    let (anchor_out, anchor_ok) = tools
+        .execute(&patching(
+            "1",
+            "*** Begin Patch\n*** Update File: lib.rs\n@@     same();\n+    after();\n*** End Patch",
+        ))
+        .await;
+    assert!(!anchor_ok, "{anchor_out}");
+    assert!(anchor_out.contains("at lines 2, 5"), "{anchor_out}");
+
+    let (batch_out, batch_ok) = tools
+        .execute(&ToolCall::new(
+            "2",
+            "edit_batch",
+            serde_json::json!({"edits": [{"path": "lib.rs", "old": "    same();", "new": "    new();"}]})
+                .to_string(),
+        ))
+        .await;
+    assert!(!batch_ok, "{batch_out}");
+    assert!(batch_out.contains("at lines 2, 5") && batch_out.contains("fn beta()"), "{batch_out}");
+    cleanup(&root);
+}
+
+#[tokio::test]
+async fn delete_then_add_in_one_patch_replaces_an_existing_file_atomically() {
+    let root = std::env::temp_dir().join(elmee_core::unique("patch-replace"));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("target.txt"), "old line 1\nold line 2\n").unwrap();
+    let mut tools = ToolSet::discover(root.clone()).unwrap();
+    let (out, ok) = tools
+        .execute(&patching(
+            "0",
+            "*** Begin Patch\n*** Delete File: target.txt\n*** Add File: target.txt\n+fresh\n*** End Patch",
+        ))
+        .await;
+    assert!(ok, "{out}");
+    assert_eq!(fs::read_to_string(root.join("target.txt")).unwrap(), "fresh\n");
+    cleanup(&root);
+}

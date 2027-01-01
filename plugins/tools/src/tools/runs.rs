@@ -60,7 +60,7 @@ pub const MAX_RUN_OUTPUT: u64 = 48 * 1024;
 /// Logs kept after their run because what was handed over had to be cut.
 /// Enough to go back to the last few; beyond that the disk is not theirs.
 const KEPT_LOGS: usize = 8;
-const MAX_ACTIVE_RUNS: usize = 8;
+const MAX_ACTIVE_RUNS: usize = 16;
 const LOG_TRUNCATED: &[u8] = b"[older run output truncated]\n";
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Run {
@@ -485,8 +485,15 @@ fn claim_slot_in(base: &Path) -> Result<fs::File> {
             Err(fs::TryLockError::Error(error)) => return Err(error.into()),
         }
     }
+    let active: Vec<String> = list_in(base)
+        .into_iter()
+        .filter(|run| !base.join(format!("{}.status", run.id)).exists())
+        .take(MAX_ACTIVE_RUNS)
+        .map(|run| format!("{} ({})", run.id, elmee_core::text::clip(&run.command, 60)))
+        .collect();
+    let detail = if active.is_empty() { String::new() } else { format!(": {}", active.join(", ")) };
     Err(Error::Tool(format!(
-        "this project already has {MAX_ACTIVE_RUNS} active runs; stop one before starting another"
+        "this project already has {MAX_ACTIVE_RUNS} active runs; stop one before starting another{detail}"
     )))
 }
 
@@ -822,7 +829,13 @@ mod tests {
         let base = std::env::temp_dir().join(format!("elmee-run-slots-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let held: Vec<_> = (0..MAX_ACTIVE_RUNS).map(|_| claim_slot_in(&base).unwrap()).collect();
-        assert!(claim_slot_in(&base).unwrap_err().to_string().contains("active runs"));
+        fs::write(
+            base.join("run-1.json"),
+            r#"{"id":"run-1","command":"cargo test --workspace","started":1,"pid":99999}"#,
+        )
+        .unwrap();
+        let err = claim_slot_in(&base).unwrap_err().to_string();
+        assert!(err.contains("active runs") && err.contains("run-1") && err.contains("cargo test"), "{err}");
         drop(held);
         assert!(claim_slot_in(&base).is_ok(), "a completed run returns its slot");
         fs::remove_dir_all(base).unwrap();

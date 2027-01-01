@@ -97,12 +97,24 @@ pub(super) fn apply(workspace: &mut Workspace, args: &PatchArgs) -> Result<Strin
     for change in &changes {
         match change.kind {
             Kind::Add => {
-                let relative = workspace.creation_target(&change.path)?;
+                let target = workspace.resolve(&change.path)?;
+                // Allow atomic `*** Delete File: X` + `*** Add File: X` in one patch
+                // to replace an existing file whole while preserving its fingerprint check.
+                let removed = staged
+                    .iter()
+                    .position(|stage| matches!(stage, Stage::Remove { relative, .. } if *relative == target));
+                let (relative, expected) = match removed {
+                    Some(pos) => match staged.remove(pos) {
+                        Stage::Remove { relative, expected } => (relative, Some(expected)),
+                        Stage::Write { .. } => unreachable!(),
+                    },
+                    None => (workspace.creation_target(&change.path)?, None),
+                };
                 let mut text = change.hunks.first().map(|hunk| hunk.new.join("\n")).unwrap_or_default();
                 if !text.is_empty() {
                     text.push('\n');
                 }
-                staged.push(Stage::Write { relative, text, expected: None });
+                staged.push(Stage::Write { relative, text, expected });
                 report.push(format!("A {}", change.path));
             }
             Kind::Delete => {
@@ -125,11 +137,18 @@ pub(super) fn apply(workspace: &mut Workspace, args: &PatchArgs) -> Result<Strin
                 let mut cursor = 0;
                 for (index, hunk) in change.hunks.iter().enumerate() {
                     if let Some(anchor) = &hunk.anchor {
-                        let after_anchor = after_line(&text, anchor, 0).map_err(|matches| {
-                            let reason = if matches == 0 {
+                        let after_anchor = after_line(&text, anchor, 0).map_err(|lines| {
+                            let reason = if lines.is_empty() {
                                 "was not found as an exact line".to_owned()
                             } else {
-                                format!("occurs {matches} times; use a unique exact line")
+                                let shown: Vec<String> =
+                                    lines.iter().take(8).map(ToString::to_string).collect();
+                                let more = if lines.len() > 8 { ", ..." } else { "" };
+                                format!(
+                                    "occurs {} times at lines {}{more}; use a unique exact line",
+                                    lines.len(),
+                                    shown.join(", ")
+                                )
                             };
                             Error::Tool(format!(
                                 "hunk {} of {} in {} did not apply, so nothing in this patch was \

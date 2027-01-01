@@ -58,8 +58,9 @@ pub(super) fn edit(
     };
     if require_unique && matches.len() > 1 {
         return Err(format!(
-            "expected text occurs {} times; add an @@ exact line before the intended occurrence",
-            matches.len()
+            "expected text occurs {} times {}; add an @@ exact line before the intended occurrence",
+            matches.len(),
+            describe_occurrences(content, &source, &matches)
         ));
     }
 
@@ -87,7 +88,8 @@ pub(super) fn replace_exact(content: &str, old: &str, new: &str, count: usize) -
     if old.is_empty() {
         return Err("old text must not be empty".into());
     }
-    let found = content.match_indices(old).count();
+    let hits: Vec<usize> = content.match_indices(old).map(|(byte, _)| byte).collect();
+    let found = hits.len();
     if found == 0 {
         let source = line_spans(content);
         let expected: Vec<&str> = old.split('\n').collect();
@@ -97,8 +99,14 @@ pub(super) fn replace_exact(content: &str, old: &str, new: &str, count: usize) -
         ));
     }
     if count == 1 && found > 1 {
+        let source = line_spans(content);
+        let line_indices: Vec<usize> = hits
+            .iter()
+            .map(|&byte| source.partition_point(|l| l.end <= byte).min(source.len().saturating_sub(1)))
+            .collect();
         return Err(format!(
-            "old text occurs {found} times; include more surrounding context or set count: 0 to replace all"
+            "old text occurs {found} times {}; include more surrounding context or set count: 0 to replace all",
+            describe_occurrences(content, &source, &line_indices)
         ));
     }
     if count > 1 && found != count {
@@ -108,17 +116,44 @@ pub(super) fn replace_exact(content: &str, old: &str, new: &str, count: usize) -
 }
 
 /// Find one exact complete line and return the byte after its line ending.
-/// The error is the number of matches, including zero.
-pub(super) fn after_line(content: &str, line: &str, from: usize) -> Result<usize, usize> {
-    let matches = line_spans(content)
+/// The error carries the 1-based line numbers of all matches (empty when absent).
+pub(super) fn after_line(content: &str, line: &str, from: usize) -> Result<usize, Vec<usize>> {
+    let matches: Vec<(usize, usize)> = line_spans(content)
         .into_iter()
-        .filter(|candidate| candidate.start >= from && &content[candidate.start..candidate.body_end] == line)
-        .map(|candidate| candidate.end)
-        .collect::<Vec<_>>();
+        .enumerate()
+        .filter(|(_, candidate)| {
+            candidate.start >= from && &content[candidate.start..candidate.body_end] == line
+        })
+        .map(|(index, candidate)| (index + 1, candidate.end))
+        .collect();
     match matches.as_slice() {
-        [after] => Ok(*after),
-        _ => Err(matches.len()),
+        [(_, after)] => Ok(*after),
+        _ => Err(matches.into_iter().map(|(line_no, _)| line_no).collect()),
     }
+}
+
+/// Format matching 1-based line numbers (and a 1-line preceding context cue when
+/// there are at most 4 matches) so the model can disambiguate without re-reading.
+fn describe_occurrences(content: &str, lines: &[Line], indices: &[usize]) -> String {
+    const MAX_SHOWN: usize = 8;
+    let nums: Vec<String> = indices.iter().take(MAX_SHOWN).map(|&i| (i + 1).to_string()).collect();
+    let suffix = if indices.len() > MAX_SHOWN { ", ..." } else { "" };
+    let base = format!("at lines {}{suffix}", nums.join(", "));
+    if indices.len() > 4 {
+        return base;
+    }
+    let cues: Vec<String> = indices
+        .iter()
+        .filter_map(|&idx| {
+            let cue_idx = (0..idx)
+                .rev()
+                .find(|&p| !content[lines[p].start..lines[p].body_end].trim().is_empty())
+                .unwrap_or(idx);
+            let text = content[lines[cue_idx].start..lines[cue_idx].body_end].trim();
+            (!text.is_empty()).then(|| format!("L{} (after `{}`)", idx + 1, elmee_core::text::clip(text, 60)))
+        })
+        .collect();
+    if cues.is_empty() { base } else { format!("{base}: {}", cues.join("; ")) }
 }
 
 #[derive(Clone, Copy)]
