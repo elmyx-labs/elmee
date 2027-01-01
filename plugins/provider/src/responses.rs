@@ -292,6 +292,11 @@ fn model_ids(body: &Value) -> Vec<crate::Model> {
 }
 
 /// Chat-style tools nest the declaration under `function`; here it is flat.
+///
+/// The Responses API defaults `strict` to `true` when omitted, which forces the
+/// model to invent values for optional parameters (`check: "pwd"`, empty
+/// `agent`/`wake_on`, unnecessary per-edit test runs). Keep `strict: false` so
+/// optional schema fields stay genuinely optional.
 fn flatten_tool(tool: &Value) -> Value {
     let Some(function) = tool.get("function") else { return tool.clone() };
     json!({
@@ -299,6 +304,7 @@ fn flatten_tool(tool: &Value) -> Value {
         "name": function.get("name").cloned().unwrap_or(Value::Null),
         "description": function.get("description").cloned().unwrap_or(Value::Null),
         "parameters": function.get("parameters").cloned().unwrap_or(Value::Null),
+        "strict": false,
     })
 }
 
@@ -578,6 +584,7 @@ mod tests {
         let flat = flatten_tool(&tool);
         assert_eq!(flat["name"], "read");
         assert_eq!(flat["parameters"]["type"], "object");
+        assert_eq!(flat["strict"], false);
         assert!(flat.get("function").is_none());
     }
 

@@ -299,7 +299,7 @@ impl ToolSet {
     }
 
     async fn run_check(&mut self, applied: String, check: Option<String>) -> Result<String> {
-        let Some(command) = check else { return Ok(applied) };
+        let Some(command) = check.filter(|c| !c.trim().is_empty()) else { return Ok(applied) };
         let check = schema::ExecArgs { command, yield_ms: None, max_output_bytes: None, wake_on: None };
         let agent_name = self.agent_name.lock().ok().and_then(|name| name.clone());
         let output = shell::exec(

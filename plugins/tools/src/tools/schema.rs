@@ -24,6 +24,8 @@ pub(super) fn definitions() -> Vec<Value> {
             "apply_patch",
             "Create, change, rename and delete files as one atomic patch. Prefer edit_batch for \
              targeted edits and creating new files; use apply_patch for moving or deleting files. \
+             Batch related multi-file edits into one patch or parallel calls instead of editing \
+             one file per turn. \
              Hunks apply from top to bottom. Context and removed lines match exactly; use \
              `@@` followed by a unique exact complete line from the file (never unified-diff line \
              numbers like `@@ -10,5 +10,6 @@`) to start a hunk after that line. A first hunk that \
@@ -41,7 +43,7 @@ pub(super) fn definitions() -> Vec<Value> {
              +line to add\n\
              *** Delete File: path/to/gone.rs\n\
              *** End Patch",
-            r#"{"type":"object","properties":{"patch":{"type":"string"},"check":{"type":"string","description":"A shell command to run once the patch has applied — the test or build that shows it worked. Its output comes back with the result, so the edit and its check are one call"}},"required":["patch"]}"#,
+            r#"{"type":"object","properties":{"patch":{"type":"string"},"check":{"type":"string","description":"Optional shell command to run once the patch applies (omit on intermediate edits; run once after related edits are complete)"}},"required":["patch"]}"#,
         ),
         (
             "edit_batch",
@@ -50,7 +52,7 @@ pub(super) fn definitions() -> Vec<Value> {
              exists). Prefer this over apply_patch for targeted edits, renames inside files and \
              creating new files. The whole batch applies or nothing does. Default count is 1 (must \
              match uniquely); set count: 0 to replace every occurrence in that file.",
-            r#"{"type":"object","properties":{"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"count":{"type":"integer","minimum":0,"description":"Expected matches to replace (default 1; 0 replaces all)"}},"required":["path","old","new"]}},"check":{"type":"string","description":"A shell command to run once the batch has applied"}},"required":["edits"]}"#,
+            r#"{"type":"object","properties":{"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"count":{"type":"integer","minimum":0,"description":"Expected matches to replace (default 1; 0 replaces all)"}},"required":["path","old","new"]}},"check":{"type":"string","description":"Optional shell command to run once the batch applies (omit on intermediate edits)"}},"required":["edits"]}"#,
         ),
         (
             "exec",
