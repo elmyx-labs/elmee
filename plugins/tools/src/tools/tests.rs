@@ -839,3 +839,24 @@ async fn prepare_batch_runs_independent_exec_calls_concurrently() {
     assert!(elapsed < std::time::Duration::from_millis(650), "batch ran sequentially: {elapsed:?}");
     cleanup(&root);
 }
+
+#[tokio::test]
+async fn an_out_of_order_hunk_reports_the_earlier_line_number() {
+    let root = std::env::temp_dir().join(elmee_core::unique("patch-order"));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("lib.rs"), "use a;\nfn one() {}\nfn two() {}\n").unwrap();
+    let mut tools = ToolSet::discover(root.clone()).unwrap();
+    let missed = tools
+        .execute(&patching(
+            "0",
+            "*** Begin Patch\n*** Update File: lib.rs\n@@\n-fn two() {}\n+fn two() { 2 }\n@@\n-use a;\n+use b;\n*** End Patch",
+        ))
+        .await;
+    assert!(!missed.1, "{missed:?}");
+    assert!(
+        missed.0.contains("earlier in the file at line 1") && missed.0.contains("top-to-bottom"),
+        "{}",
+        missed.0
+    );
+    cleanup(&root);
+}

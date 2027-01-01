@@ -492,3 +492,39 @@ async fn wait_agents_and_stop_agent_accept_agent_names_as_well_as_task_ids() {
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn spawn_agent_normalizes_empty_optional_fields_and_builtin_agent_names() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let base = std::env::temp_dir().join(unique("elmee-spawn-norm"));
+            let config = test_config(&base, "parent");
+            fs::create_dir_all(&base).unwrap();
+            let (mut runtime, _events) = Runtime::new_at(&config, base.join("state")).unwrap();
+
+            for payload in [
+                r#"{"name":"a1","task":"look","agent":"","model":"","role":"","cwd":"","schema":""}"#,
+                r#"{"name":"a2","task":"look","agent":"elmee"}"#,
+                r#"{"name":"a3","task":"look","agent":"default"}"#,
+            ] {
+                let res = runtime.spawn_agent(&ToolCall::new("s", "spawn_agent", payload)).await;
+                let parsed: serde_json::Value =
+                    serde_json::from_str(&res).unwrap_or_else(|_| panic!("expected JSON start, got: {res}"));
+                assert!(parsed["id"].is_string(), "{res}");
+                assert_eq!(parsed["model"], "test/model", "{res}");
+            }
+
+            let refused = runtime
+                .spawn_agent(&ToolCall::new(
+                    "s",
+                    "spawn_agent",
+                    r#"{"name":"x","task":"look","agent":"unknown"}"#,
+                ))
+                .await;
+            assert!(refused.contains("omit `agent` to run elmee itself"), "{refused}");
+
+            drop(runtime);
+            let _ = fs::remove_dir_all(base);
+        })
+        .await;
+}

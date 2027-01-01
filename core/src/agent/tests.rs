@@ -826,3 +826,45 @@ async fn doom_loop_breaker_stops_repeated_identical_failing_tool_calls() {
     assert!(agent.guarded);
     fs::remove_dir_all(cwd).unwrap();
 }
+
+#[tokio::test]
+async fn doom_loop_breaker_catches_json_whitespace_jitter() {
+    let cwd = scratch("doom-loop-ws");
+    let mut agent = agent(
+        [
+            calling(vec![ToolCall::new("1", "missing_tool", r#"{"a":"","b":1}"#)]),
+            calling(vec![ToolCall::new("2", "missing_tool", r#"{"b": 1 , "a": "" }"#)]),
+            calling(vec![ToolCall::new("3", "missing_tool", r#"{"a":"" ,"b":1}"#)]),
+            calling(vec![ToolCall::new("4", "missing_tool", r#"{"a":"","b":1}"#)]),
+            AssistantTurn::text("never reached"),
+        ],
+        Session::memory(),
+        &cwd,
+    );
+    agent.max_steps = 10;
+    let answer = agent.run("try".into(), &mut |_| {}).await.unwrap();
+    assert!(answer.contains("repeated the exact same failing tool call"), "{answer}");
+    assert!(agent.guarded);
+    fs::remove_dir_all(cwd).unwrap();
+}
+
+#[tokio::test]
+async fn doom_loop_breaker_stops_same_error_even_when_arguments_vary() {
+    let cwd = scratch("doom-loop-err");
+    let mut agent = agent(
+        [
+            calling(vec![ToolCall::new("1", "missing_tool", r#"{"x":1}"#)]),
+            calling(vec![ToolCall::new("2", "missing_tool", r#"{"x":2}"#)]),
+            calling(vec![ToolCall::new("3", "missing_tool", r#"{"x":3}"#)]),
+            calling(vec![ToolCall::new("4", "missing_tool", r#"{"x":4}"#)]),
+            AssistantTurn::text("never reached"),
+        ],
+        Session::memory(),
+        &cwd,
+    );
+    agent.max_steps = 10;
+    let answer = agent.run("try".into(), &mut |_| {}).await.unwrap();
+    assert!(answer.contains("exact same tool error four times"), "{answer}");
+    assert!(agent.guarded);
+    fs::remove_dir_all(cwd).unwrap();
+}

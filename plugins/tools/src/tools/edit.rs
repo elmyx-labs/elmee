@@ -33,6 +33,24 @@ pub(super) fn edit(
         })
         .collect::<Vec<_>>();
     let Some(&index) = matches.first() else {
+        // When a later hunk targets lines above the preceding hunk, searching
+        // only at `from..` hides the exact match and prints a misleading tail.
+        if from > 0
+            && let Some(earlier) = source.iter().enumerate().find_map(|(index, line)| {
+                (line.start < from
+                    && index + expected.len() <= source.len()
+                    && source[index..index + expected.len()]
+                        .iter()
+                        .zip(&expected)
+                        .all(|(line, expected)| &content[line.start..line.body_end] == *expected))
+                .then_some(index + 1)
+            })
+        {
+            return Err(format!(
+                "expected text was not found after the preceding hunk; exact match exists earlier in the \
+                 file at line {earlier} — order hunks top-to-bottom"
+            ));
+        }
         return Err(format!(
             "expected text was not found after the preceding hunk; it must match exactly{}",
             diagnose_miss(content, &source, from, old, &expected)

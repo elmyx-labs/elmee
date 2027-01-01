@@ -106,6 +106,9 @@ pub struct Agent {
     /// Consecutive identical failing tool batches `(signature, streak)` so a
     /// stuck model cannot burn dozens of turns repeating the exact same error.
     failed_loop: Option<(String, usize)>,
+    /// Consecutive turns that produced the exact same `(tool_name, error_text)`
+    /// even when the model nudged arguments between retries.
+    failed_error_loop: Option<(String, usize)>,
 }
 
 /// Whether a turn that produced no tool calls is the end of the work.
@@ -156,6 +159,7 @@ impl Agent {
             workspace,
             guarded: false,
             failed_loop: None,
+            failed_error_loop: None,
         })
     }
 
@@ -266,6 +270,7 @@ impl Agent {
             // that escape never carries into fresh user work.
             self.last_gate = None;
             self.failed_loop = None;
+            self.failed_error_loop = None;
             self.session.push(message)?;
         }
         if background_only && self.inject_background(interactor)? == 0 {
@@ -444,7 +449,7 @@ impl Agent {
         }
         let batch_sig = calls
             .iter()
-            .map(|call| format!("{}:{}", call.function.name, call.function.arguments))
+            .map(|call| format!("{}:{}", call.function.name, canonical_arguments(&call.function.arguments)))
             .collect::<Vec<_>>()
             .join("\0");
         let repeated_failures =
@@ -459,6 +464,7 @@ impl Agent {
             }
             self.failed_loop = Some((batch_sig, repeated_failures + 1));
             if repeated_failures >= 3 {
+                self.guarded = true;
                 return Ok(Some(
                     "Stopped because the model repeated the exact same failing tool call four times in a row. \
                      Inspect the error above and say how you want to proceed."
@@ -475,6 +481,7 @@ impl Agent {
         let mut refusals = Vec::new();
         let mut pictures = Vec::new();
         let mut any_failed = false;
+        let mut error_parts = Vec::new();
         if batchable {
             for call in &calls {
                 refusals.push(self.before_tool(call).await);
@@ -585,6 +592,7 @@ impl Agent {
             }
             if !outcome.ok || crate::text::exit_status(&outcome.output).is_some_and(|code| code != 0) {
                 any_failed = true;
+                error_parts.push(format!("{}:{}", call.function.name, outcome.output.trim()));
             }
             // Frontends see the tool's own output — keeping its trailing exit
             // status intact — while model-only additions ride the session copy.
@@ -616,8 +624,25 @@ impl Agent {
         }
         if any_failed {
             self.failed_loop = Some((batch_sig, repeated_failures + 1));
+            let err_sig = error_parts.join("\0");
+            let err_streak = self
+                .failed_error_loop
+                .as_ref()
+                .filter(|(sig, _)| *sig == err_sig)
+                .map_or(0, |(_, count)| *count)
+                + 1;
+            self.failed_error_loop = Some((err_sig, err_streak));
+            if err_streak >= 4 {
+                self.guarded = true;
+                return Ok(Some(
+                    "Stopped because the model hit the exact same tool error four times in a row. \
+                     Inspect the error above and say how you want to proceed."
+                        .into(),
+                ));
+            }
         } else {
             self.failed_loop = None;
+            self.failed_error_loop = None;
         }
         Ok(None)
     }
@@ -755,6 +780,14 @@ impl Agent {
     pub fn replace_session(&mut self, session: Session) {
         self.session = session;
     }
+}
+
+/// Canonicalize JSON tool arguments so whitespace or key-order jitter cannot
+/// bypass the repeated-failure loop guard.
+fn canonical_arguments(raw: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .and_then(|value| serde_json::to_string(&value))
+        .unwrap_or_else(|_| raw.trim().to_owned())
 }
 
 #[cfg(test)]

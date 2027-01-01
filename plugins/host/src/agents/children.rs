@@ -53,6 +53,24 @@ pub(super) struct SpawnArgs {
     cwd: Option<String>,
 }
 
+impl SpawnArgs {
+    /// Strict-schema models frequently send `""` for optional fields instead of
+    /// omitting them; normalize blank strings to `None` before resolution.
+    fn normalize(&mut self) {
+        let trim_opt = |slot: &mut Option<String>| {
+            *slot = slot.take().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        };
+        trim_opt(&mut self.schema);
+        trim_opt(&mut self.model);
+        trim_opt(&mut self.role);
+        trim_opt(&mut self.agent);
+        trim_opt(&mut self.cwd);
+        if self.mode.trim().is_empty() {
+            self.mode = research();
+        }
+    }
+}
+
 /// How long a stopped agent has to end on its own, and take what it started
 /// with it, before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(4);
@@ -110,7 +128,9 @@ fn declared_agent(cwd: &Path, name: &str) -> Result<(String, Vec<String>), Strin
             agent["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str()).map(str::to_owned);
         return Ok((command.to_owned(), args.collect()));
     }
-    Err(format!("no agent {name:?} declared in .elmee/agents.json or ~/.elmee/agents.json"))
+    Err(format!(
+        "no agent {name:?} declared in .elmee/agents.json or ~/.elmee/agents.json (omit `agent` to run elmee itself)"
+    ))
 }
 
 /// What to run: this binary on a model, or a program the project declared.
@@ -275,10 +295,11 @@ impl Supervisor {
 
 impl Runtime {
     pub(super) async fn spawn_agent(&mut self, call: &ToolCall) -> String {
-        let args = match serde_json::from_str::<SpawnArgs>(&call.function.arguments) {
+        let mut args = match serde_json::from_str::<SpawnArgs>(&call.function.arguments) {
             Ok(args) => args,
             Err(error) => return format!("Error: invalid spawn_agent input: {error}"),
         };
+        args.normalize();
         if let Some(refusal) = self.refuse_spawn(&args) {
             return refusal;
         }
@@ -291,11 +312,18 @@ impl Runtime {
         // caller can act on rather than a child that starts, fails a minute
         // later, and reports something about the provider instead of about
         // the name it was given. A foreign agent brings its own model.
-        let launch = match args.agent.as_deref() {
+        let foreign = match args.agent.as_deref() {
             Some(agent) => match declared_agent(&self.cwd, agent) {
-                Ok((program, args)) => Launch::Foreign { program, args, label: agent.to_owned() },
+                Ok((program, args)) => Some(Launch::Foreign { program, args, label: agent.to_owned() }),
+                Err(_) if agent.eq_ignore_ascii_case("elmee") || agent.eq_ignore_ascii_case("default") => {
+                    None
+                }
                 Err(error) => return format!("Error: {error}"),
             },
+            None => None,
+        };
+        let launch = match foreign {
+            Some(launch) => launch,
             None => {
                 let current = self.state.lock().unwrap().model.clone();
                 let model = match self.model_aliases.resolve(args.model.as_deref(), &args.mode, &current) {
