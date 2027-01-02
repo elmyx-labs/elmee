@@ -1,11 +1,10 @@
 //! OpenAI's Responses API.
 //!
 //! A second OpenAI wire rather than a variant of the first: the request is not
-//! a list of messages but a list of *items*, the system prompt is a field of
-//! its own, and a tool call is an item in the same stream as the text rather
-//! than a fragment attached to a delta. Trying to bend the chat adapter into
-//! this shape would have left one function branching on which OpenAI it was
-//! talking to at every step.
+//! a list of messages but a list of *items*, and a tool call is an item in the
+//! same stream as the text rather than a fragment attached to a delta. Trying
+//! to bend the chat adapter into this shape would have left one function
+//! branching on which OpenAI it was talking to at every step.
 //!
 //! It exists here for one reason: a ChatGPT subscription speaks only this. To
 //! be exact about what that means — a subscription is one OpenAI account, and
@@ -176,10 +175,9 @@ fn request_body(
     reasoning_effort: Option<ReasoningEffort>,
     include_reasoning: bool,
 ) -> Value {
-    let (instructions, input) = split_instructions(messages);
+    let input = input_items(messages);
     let mut body = json!({
         "model": model,
-        "instructions": instructions,
         "input": input,
         "tools": tools.iter().map(flatten_tool).collect::<Vec<_>>(),
         "tool_choice": "auto",
@@ -206,18 +204,22 @@ fn request_body(
     body
 }
 
-/// The system prompt is a field here, not a message. Everything else becomes an
-/// item, and the order of the conversation is preserved exactly.
-fn split_instructions(messages: &[Message]) -> (String, Vec<Value>) {
-    let mut instructions = String::new();
+/// System prompts travel as leading `developer` items inside `input` rather
+/// than the top-level `instructions` field: the Codex Responses backend does
+/// not include `instructions` in its KV prefix cache, causing the full system
+/// prompt (~500+ tokens) to be re-prefilled uncached on every turn.
+fn input_items(messages: &[Message]) -> Vec<Value> {
     let mut input = Vec::new();
     for message in messages {
         match message.role {
             Role::System => {
-                if !instructions.is_empty() {
-                    instructions.push_str("\n\n");
+                if let Some(text) = message.content.as_deref().filter(|text| !text.is_empty()) {
+                    input.push(json!({
+                        "type": "message",
+                        "role": "developer",
+                        "content": [{"type": "input_text", "text": text}],
+                    }));
                 }
-                instructions.push_str(message.content.as_deref().unwrap_or_default());
             }
             Role::Tool => input.push(json!({
                 "type": "function_call_output",
@@ -267,7 +269,7 @@ fn split_instructions(messages: &[Message]) -> (String, Vec<Value>) {
             }
         }
     }
-    (instructions, input)
+    input
 }
 
 /// The catalogue comes back in one of two shapes depending on which endpoint
@@ -484,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn a_conversation_becomes_instructions_and_items_in_order() {
+    fn a_conversation_becomes_developer_and_conversation_items_in_order() {
         let mut tool_result = Message::user("42");
         tool_result.role = Role::Tool;
         tool_result.tool_call_id = Some("c1".into());
@@ -494,17 +496,23 @@ mod tests {
             assistant("let me check", Some(("c1", "calc", r#"{"x":6}"#))),
             tool_result,
         ];
-        let (instructions, input) = split_instructions(&messages);
+        let input = input_items(&messages);
 
-        assert_eq!(instructions, "be brief");
         let kinds: Vec<&str> = input.iter().map(|item| item["type"].as_str().unwrap_or_default()).collect();
-        // Reasoning precedes the text it led to, and the tool result follows
-        // the call it answers.
-        assert_eq!(kinds, ["message", "reasoning", "message", "function_call", "function_call_output"]);
-        assert_eq!(input[0]["content"][0]["type"], "input_text");
-        assert_eq!(input[2]["content"][0]["type"], "output_text");
-        assert_eq!(input[3]["call_id"], "c1");
-        assert_eq!(input[4]["output"], "42");
+        // Leading developer prompt stays inside `input` so it shares the KV
+        // prefix cache; reasoning precedes the text it led to, and the tool
+        // result follows the call it answers.
+        assert_eq!(
+            kinds,
+            ["message", "message", "reasoning", "message", "function_call", "function_call_output"]
+        );
+        assert_eq!(input[0]["role"], "developer");
+        assert_eq!(input[0]["content"][0]["text"], "be brief");
+        assert_eq!(input[1]["role"], "user");
+        assert_eq!(input[1]["content"][0]["type"], "input_text");
+        assert_eq!(input[3]["content"][0]["type"], "output_text");
+        assert_eq!(input[4]["call_id"], "c1");
+        assert_eq!(input[5]["output"], "42");
     }
 
     /// A mid-session switch may leave foreign reasoning blocks in history;
@@ -518,7 +526,7 @@ mod tests {
             json!({"type":"redacted_thinking","data":"..."}),
             json!({"type":"reasoning","id":"rs_1"}),
         ];
-        let (_, input) = split_instructions(&[message]);
+        let input = input_items(&[message]);
         let kinds: Vec<&str> = input.iter().map(|item| item["type"].as_str().unwrap()).collect();
         assert_eq!(kinds, ["reasoning", "message"]);
     }
@@ -681,8 +689,11 @@ mod tests {
         assert!(request.starts_with("POST /v1/responses"), "{request}");
         assert!(request.contains("authorization: Bearer secret"), "{request}");
         let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-        assert_eq!(body["instructions"], "be brief");
-        assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
+        assert!(body.get("instructions").is_none());
+        assert_eq!(body["input"][0]["role"], "developer");
+        assert_eq!(body["input"][0]["content"][0]["text"], "be brief");
+        assert_eq!(body["input"][1]["role"], "user");
+        assert_eq!(body["input"][1]["content"][0]["type"], "input_text");
         assert_eq!(body["tools"][0]["name"], "read", "tools are sent flat");
         assert_eq!(body["store"], false);
         assert_eq!(body["stream"], true);
