@@ -31,7 +31,7 @@ built-in roles `research` and `workspace`). Select one with `--role NAME`; if
 passed. Optional YAML frontmatter supports `skills:` and `tools:`
 (comma-separated lists), `prompt: replace` (to replace rather than append to
 the built-in system prompt), and provider-neutral `reasoning:` (`auto`, `none`,
-`minimal`, `low`, `medium`, `high`, `xhigh`) and `max_steps:` defaults.
+`minimal`, `low`, `medium`, `high`, `xhigh`, `max`) and `max_steps:` defaults.
 
 ## MCP
 

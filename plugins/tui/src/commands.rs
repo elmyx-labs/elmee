@@ -164,7 +164,7 @@ pub fn route(app: &mut App, line: &str) -> Action {
                     Some(effort) => Some(effort),
                     None => {
                         app.cells.push(Cell::Error(
-                            "usage: /reasoning auto|none|minimal|low|medium|high|xhigh".to_owned(),
+                            "usage: /reasoning auto|none|minimal|low|medium|high|xhigh|max".to_owned(),
                         ));
                         return Action::None;
                     }

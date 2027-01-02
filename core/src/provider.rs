@@ -104,10 +104,11 @@ pub enum ReasoningEffort {
     Medium,
     High,
     XHigh,
+    Max,
 }
 
 impl ReasoningEffort {
-    pub const VALUES: [&'static str; 6] = ["none", "minimal", "low", "medium", "high", "xhigh"];
+    pub const VALUES: [&'static str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
@@ -117,6 +118,7 @@ impl ReasoningEffort {
             "medium" => Some(Self::Medium),
             "high" => Some(Self::High),
             "xhigh" => Some(Self::XHigh),
+            "max" => Some(Self::Max),
             _ => None,
         }
     }
@@ -129,6 +131,7 @@ impl ReasoningEffort {
             Self::Medium => "medium",
             Self::High => "high",
             Self::XHigh => "xhigh",
+            Self::Max => "max",
         }
     }
 }

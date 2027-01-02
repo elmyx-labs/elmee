@@ -317,7 +317,7 @@ Options:
                                names hit the default endpoint; falls back to
                                defaultModel, then to whichever model was used last)
   --reasoning-effort LEVEL     OpenAI reasoning depth: auto, none, minimal,
-                               low, medium, high, or xhigh (default: saved, then auto)
+                               low, medium, high, xhigh, or max (default: saved, then auto)
   --list-models                Print every available model spec and exit
   --max-steps N                Runaway guard on model/tool turns
                                (default: 1000; 0 removes it)
@@ -387,6 +387,10 @@ mod tests {
         assert_eq!(
             parse_reasoning_effort("high").unwrap(),
             ReasoningEffortSetting::Level(elmee_core::provider::ReasoningEffort::High)
+        );
+        assert_eq!(
+            parse_reasoning_effort("max").unwrap(),
+            ReasoningEffortSetting::Level(elmee_core::provider::ReasoningEffort::Max)
         );
         assert!(parse_reasoning_effort("maximum").is_err());
     }

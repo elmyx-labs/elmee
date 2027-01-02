@@ -27,7 +27,7 @@ Use `auto` to leave the parameter out and preserve the model's own default.
 Without an explicit CLI or environment setting, an interactive run uses the
 saved per-model reasoning choice when present; `--reasoning-effort auto`
 explicitly overrides that saved choice. Supported levels are `none`, `minimal`,
-`low`, `medium`, `high`, and `xhigh`; an endpoint may reject a level its
+`low`, `medium`, `high`, `xhigh`, and `max`; an endpoint may reject a level its
 selected model does not support.
 In the TUI this can be changed between turns with `/reasoning LEVEL`; ACP clients
 receive the same choice as the standard `thought_level` session option.
